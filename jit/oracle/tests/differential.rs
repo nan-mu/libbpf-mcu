@@ -12,6 +12,9 @@ use xpost_jit_oracle::report::{self, J};
 use xpost_jit_oracle::run::{self, Status};
 use xpost_jit_oracle::{fuzz, hex, probes, unhex};
 
+#[path = "../../../tests/fixtures/exb2/matmul.rs"]
+mod matmul;
+
 const DEFAULT_PACKET: &str = "00000000000000000000000008004500002c00000000401100007f0000017f000001";
 
 const PROGRAMS: &[(&str, &str)] = &[
@@ -205,6 +208,19 @@ fn program_suite(cases: &mut Vec<J>) {
     exb2_packets(cases);
     exb2_copy_bounds(cases);
     exb2_kernel_answers(cases);
+    for case in matmul::diagnostic_cases() {
+        run_program(
+            cases,
+            "matmul",
+            case.label,
+            &case.input,
+            Some(ExpectedPacket {
+                r0: u64::from(case.action),
+                bytes: &case.expected,
+                array: None,
+            }),
+        );
+    }
     network_packets(cases);
 }
 

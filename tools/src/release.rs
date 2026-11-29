@@ -68,9 +68,19 @@ fn programs(root: &Path) -> Result<BTreeSet<String>> {
         .iter()
         .map(|path| Ok(program_name(path)?.to_owned()))
         .collect::<Result<BTreeSet<_>>>()?;
+    let expected = mcu_project::RELEASE_PROGRAMS
+        .iter()
+        .map(|&name| name.to_owned())
+        .collect::<BTreeSet<_>>();
     ensure!(
-        names.len() == 12 && sources.len() == names.len(),
-        "expected the twelve distinct release programs"
+        sources.len() == names.len(),
+        "duplicate release program names"
+    );
+    ensure!(
+        names == expected,
+        "release programs: missing {:?}, extra {:?}",
+        expected.difference(&names).collect::<Vec<_>>(),
+        names.difference(&expected).collect::<Vec<_>>()
     );
     Ok(names)
 }

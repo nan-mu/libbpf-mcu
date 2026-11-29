@@ -11,5 +11,6 @@ Each XDP entry consumes a fixed 8258-byte mutable EXB2 request, validates the he
 | `fletcher32` | Compute a checksum on little-endian u16 words |
 | `bsort` | Bubble sort u32 words in scratch |
 | `strcmp` | Compare two bounded NUL-terminated strings |
+| `matmul` | Multiply two square u32 matrices and write the complete product |
 
 Build a selected program with `cargo run --locked -p mcu -- build -c copy`. [Buffer layout and known request](../../docs/benchmarks.md#exb2-compute-abi)

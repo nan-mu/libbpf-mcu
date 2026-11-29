@@ -1,10 +1,11 @@
 # Benchmark programs
 
-The default build produces raw BPF and portable images for these twelve programs. XPOST binds deployment images to the firmware slot.
+The default build produces raw BPF and portable images for these thirteen programs. XPOST binds deployment images to the firmware slot.
 
 | Programs | Behavior and source |
 | --- | --- |
 | `noop`, `prime`, `log2`, `copy`, `fletcher32`, `bsort`, `strcmp` | Fixed-buffer EXB2 from `exec/` in the November 12 delivery `xpost-bench.zip` (SHA-256 `48439942b21e340b974c778a40027cfb9a0cfd222a740a930cf06d7d79215785`). `log2` uses the original `log2_int` kernel. |
+| `matmul` | EXB2 task 7 from the XPOST HAL matrix contract. Each round writes the complete product of two runtime matrices. |
 | `just_tx` | The supplied Just TX specialist candidate. Match IPv4 UDP port 8080 and the JTX1 header, increment ARRAY `rxcnt[17]` modulo 2³², swap MAC addresses and return `XDP_TX`. An unbound counter aborts a matching packet. Other packets pass. |
 | `just_drop` | The supplied minimal DROP design. Return `XDP_DROP` without packet parsing or map access. |
 | `case_mark`, `case_swap` | The supplied CAS2 design. Match JTX1 with a 40-byte UDP payload and a zero version. Write a big-endian version of 1 or 2 at payload offset 32 and `CAS2` at offset 36. Preserve the IPv4 header and the request ID, clear the UDP checksum, swap MAC addresses and return `XDP_TX`. |
@@ -16,7 +17,7 @@ The November 12 networking samples used XBT1 and a different measurement setup. 
 
 ## EXB2 compute ABI
 
-Allocate one mutable 8258-byte buffer with a 64-byte little-endian header. Initialize the input after the header, followed by writable scratch for `copy` or `bsort`, then pad to capacity. Hold the request stable for a single call. The XDP entry receives an `xdp_md` whose `data` and `data_end` delimit exactly that buffer. The independent XPOST HAL reference accepts the same raw buffer and byte length. Each program runs all `rounds` inside the call. The XDP entry returns `XDP_PASS` on success and `XDP_ABORTED` on error. Read the result in place after return. No map is involved.
+Allocate one mutable 8258-byte buffer with a 64-byte little-endian header. Initialize the input after the header, followed by writable scratch for `copy`, `bsort` or `matmul`, then pad to capacity. Hold the request stable for a single call. The XDP entry receives an `xdp_md` whose `data` and `data_end` delimit exactly that buffer. The independent XPOST HAL reference accepts the same raw buffer and byte length. Each program runs all `rounds` inside the call. The XDP entry returns `XDP_PASS` on success and `XDP_ABORTED` on error. Read the result in place after return. No map is involved.
 
 | Offsets | Fields |
 | --- | --- |
@@ -35,9 +36,12 @@ Allocate one mutable 8258-byte buffer with a 64-byte little-endian header. Initi
 | 4 `fletcher32` | Up to 4096 input bytes, interpreted as little-endian u16 words with an odd tail padded by zero |
 | 5 `bsort` | Up to 128 little-endian u32 words and equally large scratch for the sorted output |
 | 6 `strcmp` | Two strings of `n≤4096` bytes, each followed by a NUL |
+| 7 `matmul` | `1≤n≤26`, two row-major square matrices of little-endian u32 values in 0–255, and one square output matrix in scratch |
+
+For `matmul`, use exactly `8*n*n` input bytes and `4*n*n` scratch bytes. The program checks all input elements before writing scratch. Each round multiplies A by B, overwrites the entire row-major C matrix, and folds `C[0,0]` and `C[n-1,n-1]` into the digest.
 
 All other variants are zero. A known request is `copy`, `n=4`, `rounds=3`, `variant=0`, `seed=1`, input and scratch lengths of 4, input `44 20 82 3c`, scratch initially `a5 a5 a5 a5`, and remaining padding set to `cc`. After `XDP_PASS`, offsets 36–55 contain `status=0`, `completed=3`, `result_lo=4`, `result_hi=0`, `digest=0x91efe859`. Scratch at offsets 68–71 contains `44 20 82 3c`. The input and padding stay unchanged.
 
 XPOST’s previous runner exchanges 32-byte values at `workload[0]` and `workload[1]`. A separate design uses 88-byte `workload_v2` values. Both need a new caller for this ABI. At cold start, build or select a container for each engine from the pinned producer artifacts and matching linked firmware, install that image in its assigned slot, and verify the known request before recording measurements. The default 7z archives supply the original eBPF objects. Device installation, runtime checks and measurement remain with XPOST. [XPOST integration PR](https://github.com/nan-mu/xpost/pull/23)
 
-The seven EXB2 RV32IMC AOT programs now include the same packet-bound checks and offset mask used in the shared C source for BPF. They change the native instruction stream and code size relative to the earlier AOT artifacts. Existing device timings apply to the artifacts that were measured. XPOST can establish the new AOT performance baseline in a later device run.
+EXB2 RV32IMC AOT programs include the packet-bound checks and offset mask in the shared C source for BPF. These checks affect the native instruction stream and code size. Existing device timings apply to the artifacts that were measured. XPOST can establish the new AOT performance baseline in a later device run.

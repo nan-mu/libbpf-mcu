@@ -304,6 +304,24 @@ fn level4_archives_and_reference_links() {
     );
     let ledger: serde_json::Value =
         serde_json::from_slice(&fs::read(archives.join("release.json")).unwrap()).unwrap();
+    let expected_programs = mcu_project::RELEASE_PROGRAMS;
+    let entries = ledger["archives"].as_array().unwrap();
+    let mut ledger_programs = Vec::new();
+    for entry in entries {
+        let program = entry["program"].as_str().unwrap();
+        assert_eq!(entry["archive"], format!("{program}.7z"));
+        let mut modes = entry["modes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|mode| mode["name"].as_str().unwrap())
+            .collect::<Vec<_>>();
+        modes.sort_unstable();
+        assert_eq!(modes, ["ebpf", "jit", "llvm-aot"]);
+        ledger_programs.push(program);
+    }
+    ledger_programs.sort_unstable();
+    assert_eq!(ledger_programs, expected_programs);
     assert_eq!(ledger["schema"], "libbpf-mcu.release.v2");
     assert!(ledger.get("commit").is_none() && ledger.get("toolchain").is_none());
     let observations = &ledger["archive_preparation"];
@@ -336,7 +354,12 @@ fn level4_archives_and_reference_links() {
         "release left temporary paths {remaining:?}"
     );
     let indexes = mcu_index::verify_tree(&unpacked).unwrap();
-    assert_eq!(indexes.len(), 12);
+    let mut unpacked_programs = indexes
+        .iter()
+        .map(|index| index.program.as_str())
+        .collect::<Vec<_>>();
+    unpacked_programs.sort_unstable();
+    assert_eq!(unpacked_programs, expected_programs);
     let minimal = base.join("unpacked-binding-input");
     fs::create_dir(&minimal).unwrap();
     fs::create_dir(minimal.join("images")).unwrap();
@@ -391,8 +414,8 @@ fn level4_archives_and_reference_links() {
             }
         }
     }
-    assert_eq!(total, 48);
-    println!("Compared 48 complete bound containers against independent direct links");
+    assert_eq!(total, expected_programs.len() * 2 * 2);
+    println!("Compared {total} complete bound containers against independent direct links");
 
     let firewall = unpacked.join("firewall");
     let mismatched = base.join("mismatched-aot");

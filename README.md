@@ -15,7 +15,7 @@ cargo run --locked -p mcu -- build -c firewall --bpf-only
 cargo run --locked -p mcu -- build -c just_tx --modes llvm-aot,jit
 ```
 
-A default build produces the three portable modes for all 12 programs under `experiments/`. Use `-c STEM` for a selected program or `--inputs FILE ...` for explicit C sources. `--force` rebuilds the selected programs. `--build-dir DIR` selects the output root and defaults to `build/` inside the checkout. See [output directory ownership](docs/artifacts.md#build-and-clean) before reusing a directory.
+A default build produces the three portable modes for all 13 programs under `experiments/`. Use `-c STEM` for a selected program or `--inputs FILE ...` for explicit C sources. `--force` rebuilds the selected programs. `--build-dir DIR` selects the output root and defaults to `build/` inside the checkout. See [output directory ownership](docs/artifacts.md#build-and-clean) before reusing a directory.
 
 From another working directory, pass `--manifest-path /path/to/libbpf-mcu/Cargo.toml` to `cargo run`. Ninja runs from the checkout root. Relative `--build-dir` and `--inputs` paths resolve from the invocation directory.
 
