@@ -120,7 +120,10 @@ fn verified_c_programs_match_xdp_packet_expectations() {
             "matmul" => {
                 let input = scratch.path().join("matmul.input.bin");
                 let expected = scratch.path().join("matmul.expected.bin");
-                for case in matmul::diagnostic_cases() {
+                for case in matmul::cases()
+                    .into_iter()
+                    .filter(matmul::Case::fits_diagnostic_budget)
+                {
                     println!("matmul/{}", case.label);
                     fs::write(&input, case.input).unwrap();
                     fs::write(&expected, case.expected).unwrap();

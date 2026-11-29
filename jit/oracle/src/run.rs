@@ -198,13 +198,14 @@ struct Bridge {
     stack_patches: Vec<StackPatch>,
     unmapped: Option<String>,
     steps: usize,
+    step_limit: usize,
 }
 
 thread_local! {
     static BRIDGE: RefCell<Option<Bridge>> = RefCell::new(None);
 }
 
-fn install(world: Vec<u8>, extra_windows: Vec<(u64, u64)>) -> u64 {
+fn install(world: Vec<u8>, extra_windows: Vec<(u64, u64)>, step_limit: usize) -> u64 {
     let base = world.as_ptr() as u64;
     let mut windows = extra_windows;
     if !world.is_empty() {
@@ -221,6 +222,7 @@ fn install(world: Vec<u8>, extra_windows: Vec<(u64, u64)>) -> u64 {
             stack_patches: Vec::new(),
             unmapped: None,
             steps: 0,
+            step_limit,
         })
     });
     base
@@ -349,7 +351,7 @@ fn step_hook() -> rbpf::mcu::Step {
         let mut slot = b.borrow_mut();
         let br = slot.as_mut().expect("bridge was installed");
         br.steps += 1;
-        if br.steps > rv::STEPS {
+        if br.steps > br.step_limit {
             rbpf::mcu::Step::Exhausted
         } else {
             rbpf::mcu::Step::Go
@@ -503,7 +505,7 @@ pub fn check_program(insns: &[Insn], symbols: &HashMap<u64, String>, packet: &[u
         }
         Err(side) => (side, 0, 0, None),
     };
-    let (oracle, patches, stack_patches) = run_oracle(insns, symbols, packet);
+    let (oracle, patches, stack_patches) = run_oracle(insns, symbols, packet, rv::STEPS);
     finish(
         jit,
         oracle,
@@ -518,10 +520,21 @@ pub fn check_program(insns: &[Insn], symbols: &HashMap<u64, String>, packet: &[u
     )
 }
 
+/// Run the rBPF side with a caller-supplied instruction limit for known answers.
+pub fn run_rbpf_packet(
+    insns: &[Insn],
+    symbols: &HashMap<u64, String>,
+    packet: &[u8],
+    step_limit: usize,
+) -> Side {
+    run_oracle(insns, symbols, packet, step_limit).0
+}
+
 fn run_oracle(
     insns: &[Insn],
     symbols: &HashMap<u64, String>,
     packet: &[u8],
+    step_limit: usize,
 ) -> (Side, Vec<ctx::Patch>, Vec<StackPatch>) {
     let adapted = match ctx::adapt(insns) {
         Ok(v) => v,
@@ -557,7 +570,11 @@ fn run_oracle(
         Err(reason) => return (Side::harness(reason.into()), adapted.patched, Vec::new()),
     };
     let mut ctx_buf = [0u8; 48];
-    let base = install(mem, vec![(ctx_buf.as_ptr() as u64, ctx_buf.len() as u64)]);
+    let base = install(
+        mem,
+        vec![(ctx_buf.as_ptr() as u64, ctx_buf.len() as u64)],
+        step_limit,
+    );
     let mut stack_buf = vec![0u8; MODEL_STACK as usize];
     install_stack(&stack_buf);
     let mut prog = adapted.insns;
@@ -642,7 +659,11 @@ fn run_probe_oracle(insns: &[Insn], scratch_len: usize) -> Side {
     let bytes = encode(insns);
     let mem = vec![0u8; scratch_len.max(64)];
     let mut stack_buf = vec![0u8; MODEL_STACK as usize];
-    install(Vec::new(), vec![(mem.as_ptr() as u64, mem.len() as u64)]);
+    install(
+        Vec::new(),
+        vec![(mem.as_ptr() as u64, mem.len() as u64)],
+        rv::STEPS,
+    );
     install_stack(&stack_buf);
     let result = guard(|| -> Result<u64, String> {
         let vm = rbpf::EbpfVmMbuff::new(Some(&bytes)).map_err(|e| e.to_string())?;

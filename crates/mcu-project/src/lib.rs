@@ -119,6 +119,23 @@ mod tests {
     // Compare with the release program IDs independently of file discovery.
     #[test]
     fn discovers_only_the_production_programs() {
+        // Keep the original twelve programs and the new matrix benchmark.
+        // A change to the release list alone must leave this expectation intact.
+        let expected = [
+            "bsort",
+            "case_mark",
+            "case_swap",
+            "copy",
+            "firewall",
+            "fletcher32",
+            "just_drop",
+            "just_tx",
+            "log2",
+            "matmul",
+            "noop",
+            "prime",
+            "strcmp",
+        ];
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let paths = super::program_sources(&root).unwrap();
         let mut names = paths
@@ -126,7 +143,8 @@ mod tests {
             .map(|path| path.file_stem().unwrap().to_str().unwrap())
             .collect::<Vec<_>>();
         names.sort_unstable();
-        assert_eq!(names, super::RELEASE_PROGRAMS);
+        assert_eq!(names, expected);
+        assert_eq!(super::RELEASE_PROGRAMS, expected);
         for path in paths {
             assert!(
                 path.parent().unwrap().join("README.md").is_file(),

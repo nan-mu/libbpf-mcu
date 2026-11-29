@@ -5,6 +5,13 @@ pub struct Case {
     pub action: u32,
 }
 
+impl Case {
+    pub fn fits_diagnostic_budget(&self) -> bool {
+        // The shared RV32 diagnostic allows one million instructions.
+        !matches!(self.label, "max-n" | "max-rounds")
+    }
+}
+
 const BYTES: usize = 8258;
 const HEADER: usize = 64;
 
@@ -129,7 +136,14 @@ pub fn cases() -> Vec<Case> {
             action: 0,
         });
     }
-    cases.push(fixed);
+    // Feed the checked first response back as input for the same request.
+    let repeated = Case {
+        label: "repeat-2x2",
+        input: fixed.expected.clone(),
+        expected: fixed.expected.clone(),
+        action: fixed.action,
+    };
+    cases.extend([fixed, repeated]);
 
     let a = [1, 0, 3, 4, 5, 0, 7, 8, 9];
     let b = [9, 7, 8, 6, 4, 5, 3, 1, 2];
@@ -143,11 +157,4 @@ pub fn cases() -> Vec<Case> {
         valid("max-rounds", 1, 65_536, 23, 0x8b, &[255], &[217]),
     ]);
     cases
-}
-
-pub fn diagnostic_cases() -> impl Iterator<Item = Case> {
-    // These two vectors exceed the RV32 diagnostic's one-million-step budget.
-    cases()
-        .into_iter()
-        .filter(|case| !matches!(case.label, "max-n" | "max-rounds"))
 }
