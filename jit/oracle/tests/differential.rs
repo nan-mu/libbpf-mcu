@@ -12,6 +12,9 @@ use xpost_jit_oracle::report::{self, J};
 use xpost_jit_oracle::run::{self, Status};
 use xpost_jit_oracle::{fuzz, hex, probes, unhex};
 
+#[path = "../../../tests/fixtures/exb2/matmul.rs"]
+mod matmul;
+
 const DEFAULT_PACKET: &str = "00000000000000000000000008004500002c00000000401100007f0000017f000001";
 
 const PROGRAMS: &[(&str, &str)] = &[
@@ -205,7 +208,51 @@ fn program_suite(cases: &mut Vec<J>) {
     exb2_packets(cases);
     exb2_copy_bounds(cases);
     exb2_kernel_answers(cases);
+    for case in matmul::cases()
+        .into_iter()
+        .filter(matmul::Case::fits_diagnostic_budget)
+    {
+        run_program(
+            cases,
+            "matmul",
+            case.label,
+            &case.input,
+            Some(ExpectedPacket {
+                r0: u64::from(case.action),
+                bytes: &case.expected,
+                array: None,
+            }),
+        );
+    }
     network_packets(cases);
+}
+
+#[test]
+fn matmul_rbpf_boundaries() {
+    // The fixed-budget RV32 diagnostic stops on these inputs.
+    // The 65,536-round reference took 10.3M rBPF dispatches.
+    const STEP_LIMIT: usize = 16_000_000;
+    let obj = PathBuf::from(env!("OUT_DIR")).join("matmul.bpf.o");
+    let src = xpost_jit::load_bpf(&obj, None).unwrap();
+    let cases: Vec<_> = matmul::cases()
+        .into_iter()
+        .filter(|case| !case.fits_diagnostic_budget())
+        .collect();
+    assert_eq!(cases.len(), 2);
+    for case in cases {
+        let side = run::run_rbpf_packet(&src.insns, &src.symbols, &case.input, STEP_LIMIT);
+        assert_eq!(
+            side.r0,
+            Some(u64::from(case.action)),
+            "{}: {}",
+            case.label,
+            side.term
+        );
+        let start = run::DATA as usize;
+        let actual = &side.mem.unwrap()[start..start + case.input.len()];
+        assert!(actual == case.expected, "{}: packet mismatch", case.label);
+        println!("matmul/{}: rBPF full response matched", case.label);
+    }
 }
 
 fn run_program(

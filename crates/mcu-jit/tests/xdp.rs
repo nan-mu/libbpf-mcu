@@ -5,6 +5,9 @@ use std::{
     process::Command,
 };
 
+#[path = "../../../tests/fixtures/exb2/matmul.rs"]
+mod matmul;
+
 const PACKET: &str = "00000000000000000000000008004500002c00000000401100007f0000017f000001";
 
 fn check(command: &mut Command, required: bool) {
@@ -114,6 +117,28 @@ fn verified_c_programs_match_xdp_packet_expectations() {
             cmd
         };
         match name {
+            "matmul" => {
+                let input = scratch.path().join("matmul.input.bin");
+                let expected = scratch.path().join("matmul.expected.bin");
+                for case in matmul::cases()
+                    .into_iter()
+                    .filter(matmul::Case::fits_diagnostic_budget)
+                {
+                    println!("matmul/{}", case.label);
+                    fs::write(&input, case.input).unwrap();
+                    fs::write(&expected, case.expected).unwrap();
+                    check(
+                        diagnostic()
+                            .arg("--packet-file")
+                            .arg(&input)
+                            .arg("--expect-packet-file")
+                            .arg(&expected)
+                            .arg("--expect-return")
+                            .arg(case.action.to_string()),
+                        true,
+                    );
+                }
+            }
             "bsort" | "noop" | "copy" | "case_mark" | "just_tx" => {
                 let network = matches!(name, "case_mark" | "just_tx");
                 let fixtures = root.join(if network {
