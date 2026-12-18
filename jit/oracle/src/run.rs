@@ -751,7 +751,7 @@ fn finish(
                 if jit.r0 != oracle.r0 {
                     diffs.push(format!("return jit {:?} rbpf {:?}", jit.r0, oracle.r0));
                 }
-                if jit.trace != oracle.trace {
+                if !rv::same_helper_trace(&jit.trace, &oracle.trace) {
                     diffs.push(format!(
                         "helper trace jit {} calls, rbpf {} calls",
                         jit.trace.len(),

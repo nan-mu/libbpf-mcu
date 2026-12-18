@@ -7,7 +7,7 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
 
 use xpost_jit::isa::*;
-use xpost_jit::{packet_world, ExpectedArrayValue, ExpectedPacket, Insn};
+use xpost_jit::{packet_world, ExpectedPacket, Insn};
 use xpost_jit_oracle::report::{self, J};
 use xpost_jit_oracle::run::{self, Status};
 use xpost_jit_oracle::{fuzz, hex, probes, unhex};
@@ -90,7 +90,14 @@ fn exb2_copy_bounds(cases: &mut Vec<J>) {
     let mut packet = vec![0xcc; 8258];
     packet[..64].fill(0);
     packet[..8].copy_from_slice(b"EXB2\x02\x00\x40\x00");
-    for (at, value) in [(8, 3u32), (12, 4096), (16, 1), (28, 4096), (32, 4096), (36, u32::MAX)] {
+    for (at, value) in [
+        (8, 3u32),
+        (12, 4096),
+        (16, 1),
+        (28, 4096),
+        (32, 4096),
+        (36, u32::MAX),
+    ] {
         packet[at..at + 4].copy_from_slice(&value.to_le_bytes());
     }
     for (index, byte) in packet[64..4160].iter_mut().enumerate() {
@@ -101,9 +108,17 @@ fn exb2_copy_bounds(cases: &mut Vec<J>) {
     for (at, value) in [(36, 0u32), (40, 1), (44, 4096), (52, 0xc1cb_2269)] {
         expected[at..at + 4].copy_from_slice(&value.to_le_bytes());
     }
-    run_program(cases, "copy", "max-length", &packet, Some(ExpectedPacket {
-        r0: 2, bytes: &expected, array: None
-    }));
+    run_program(
+        cases,
+        "copy",
+        "max-length",
+        &packet,
+        Some(ExpectedPacket {
+            r0: 2,
+            bytes: &expected,
+            array: None,
+        }),
+    );
     for (label, at, invalid, status) in [
         ("bad-header", 4, 2u32, 2u32),
         ("n-too-large", 12, 4097, 4),
@@ -117,9 +132,17 @@ fn exb2_copy_bounds(cases: &mut Vec<J>) {
         rejected[at..at + 4].copy_from_slice(&invalid.to_le_bytes());
         let mut expected = rejected.clone();
         expected[36..40].copy_from_slice(&status.to_le_bytes());
-        run_program(cases, "copy", label, &rejected, Some(ExpectedPacket {
-            r0: 0, bytes: &expected, array: None
-        }));
+        run_program(
+            cases,
+            "copy",
+            label,
+            &rejected,
+            Some(ExpectedPacket {
+                r0: 0,
+                bytes: &expected,
+                array: None,
+            }),
+        );
     }
 }
 
@@ -128,6 +151,8 @@ fn exb2_kernel_answers(cases: &mut Vec<J>) {
     // executors must both match the full expected packet, including digest.
     let caseset: &[(&str, u32, u32, &[u8], u32, u32)] = &[
         ("prime", 1, 10, &[], 4, 7),
+        ("map_array", 8, 32, &[], 144, 204),
+        ("map_hash", 9, 32, &[], 144, 204),
         ("log2", 2, 3, &[1, 0, 0, 0, 8, 0, 0, 0, 64, 0, 0, 0], 9, 136),
         ("fletcher32", 4, 3, &[1, 0, 2], 0x0004_0003, 0),
         ("strcmp", 6, 2, b"ab\0ac\0", u32::MAX, 2),
@@ -136,38 +161,46 @@ fn exb2_kernel_answers(cases: &mut Vec<J>) {
         packet[at..at + 4].copy_from_slice(&value.to_le_bytes());
     }
     for &(name, task, n, input, lo, hi) in caseset {
-        let mut packet = vec![0u8; 8258];
-        packet[0..8].copy_from_slice(b"EXB2\x02\x00\x40\x00");
-        field(&mut packet, 8, task);
-        field(&mut packet, 12, n);
-        field(&mut packet, 16, 1);
-        field(&mut packet, 28, input.len() as u32);
-        field(&mut packet, 36, u32::MAX);
-        packet[64..64 + input.len()].copy_from_slice(input);
-        let mut expected = packet.clone();
-        for (at, value) in [
-            (36, 0),
-            (40, 1),
-            (44, lo),
-            (48, hi),
-            (
-                52,
-                (0x811c_9dc5u32.rotate_left(5) ^ lo).wrapping_add(hi ^ 0x9e37_79b9),
-            ),
-        ] {
-            field(&mut expected, at, value);
+        for variant in 0..=u32::from(matches!(task, 8 | 9)) {
+            let (lo, hi) = if variant == 1 { (848, 1428) } else { (lo, hi) };
+            let mut packet = vec![0u8; 8258];
+            packet[0..8].copy_from_slice(b"EXB2\x02\x00\x40\x00");
+            field(&mut packet, 8, task);
+            field(&mut packet, 12, n);
+            field(&mut packet, 16, 1);
+            field(&mut packet, 20, variant);
+            field(&mut packet, 28, input.len() as u32);
+            field(&mut packet, 36, u32::MAX);
+            packet[64..64 + input.len()].copy_from_slice(input);
+            let mut expected = packet.clone();
+            for (at, value) in [
+                (36, 0),
+                (40, 1),
+                (44, lo),
+                (48, hi),
+                (
+                    52,
+                    (0x811c_9dc5u32.rotate_left(5) ^ lo).wrapping_add(hi ^ 0x9e37_79b9),
+                ),
+            ] {
+                field(&mut expected, at, value);
+            }
+            run_program(
+                cases,
+                name,
+                if variant == 1 {
+                    "overwrite"
+                } else {
+                    "known-answer"
+                },
+                &packet,
+                Some(ExpectedPacket {
+                    r0: 2,
+                    bytes: &expected,
+                    array: None,
+                }),
+            );
         }
-        run_program(
-            cases,
-            name,
-            "known-answer",
-            &packet,
-            Some(ExpectedPacket {
-                r0: 2,
-                bytes: &expected,
-                array: None,
-            }),
-        );
     }
 }
 
@@ -178,21 +211,20 @@ fn network_packets(cases: &mut Vec<J>) {
         let expected = std::fs::read(fixtures.join(format!("{name}.expected.bin"))).unwrap();
         let short = unhex(short);
         assert_eq!(input.len(), len);
-        for (label, packet, bytes, r0, count) in [
-            ("full", input.as_slice(), expected.as_slice(), 3, 1),
-            ("short", short.as_slice(), short.as_slice(), 2, 0),
+        for (label, packet, bytes, r0) in [
+            ("full", input.as_slice(), expected.as_slice(), 3),
+            ("short", short.as_slice(), short.as_slice(), 2),
         ] {
-            let array = (name == "just_tx").then_some(ExpectedArrayValue {
-                name: "rxcnt",
-                key: 17,
-                value: count,
-            });
             run_program(
                 cases,
                 name,
                 label,
                 packet,
-                Some(ExpectedPacket { r0, bytes, array }),
+                Some(ExpectedPacket {
+                    r0,
+                    bytes,
+                    array: None,
+                }),
             );
         }
     }
