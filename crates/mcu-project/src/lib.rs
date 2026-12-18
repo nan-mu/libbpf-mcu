@@ -19,6 +19,8 @@ pub const RELEASE_PROGRAMS: &[&str] = &[
     "just_drop",
     "just_tx",
     "log2",
+    "map_array",
+    "map_hash",
     "matmul",
     "noop",
     "prime",
@@ -119,7 +121,6 @@ mod tests {
     // Compare with the release program IDs independently of file discovery.
     #[test]
     fn discovers_only_the_production_programs() {
-        // Keep the original twelve programs and the new matrix benchmark.
         // A change to the release list alone must leave this expectation intact.
         let expected = [
             "bsort",
@@ -131,6 +132,8 @@ mod tests {
             "just_drop",
             "just_tx",
             "log2",
+            "map_array",
+            "map_hash",
             "matmul",
             "noop",
             "prime",

@@ -61,8 +61,8 @@ fn test_verifier(root: &Path) -> PathBuf {
 #[test]
 #[ignore = "requires Clang with BPF support and real PREVAIL"]
 fn verified_c_programs_match_xdp_packet_expectations() {
-    // Known-answer fixtures compare the full response, with a separate map
-    // assertion for just_tx. Truncation must preserve the packet. Other inputs
+    // Known-answer fixtures compare the full response.
+    // Truncation must preserve the packet. Other inputs
     // compare eBPF and JIT observations and retain unsupported as a distinct result.
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let scratch = tempfile::tempdir().unwrap();
@@ -111,12 +111,79 @@ fn verified_c_programs_match_xdp_packet_expectations() {
             String::from_utf8_lossy(&compile.stderr)
         );
         mcu_bpf::verify(&verifier, &object).unwrap_or_else(|error| panic!("{name}: {error:#}"));
+        if name == "just_tx" {
+            let source = xpost_jit::load_bpf(&object, Some("xdp")).unwrap();
+            assert!(
+                source.symbols.is_empty(),
+                "Just TX must not reference a map"
+            );
+        }
         let diagnostic = || {
             let mut cmd = Command::new(env!("CARGO_BIN_EXE_mcu-jit"));
             cmd.args(["diagnostic", "check"]).arg(&object);
             cmd
         };
         match name {
+            "map_array" | "map_hash" => {
+                let input = scratch.path().join("map.input.bin");
+                let expected = scratch.path().join("map.expected.bin");
+                let task = if name == "map_array" { 8u32 } else { 9 };
+                for (variant, n, lo, hi) in [
+                    (0, 1, 1, 204),
+                    (0, 9, 37, 204),
+                    (0, 32, 144, 204),
+                    (0, 128, 576, 204),
+                    (1, 1, 11, 214),
+                    (1, 9, 135, 572),
+                    (1, 32, 848, 1428),
+                    (1, 128, 9536, 4884),
+                    (0, 129, 0, 0),
+                    (2, 32, 0, 0),
+                ] {
+                    let mut bytes = vec![0xcc; 8258];
+                    bytes[..64].fill(0);
+                    bytes[..8].copy_from_slice(b"EXB2\x02\0\x40\0");
+                    for (word, v) in bytes[8..40].chunks_exact_mut(4).zip([
+                        task,
+                        n,
+                        3,
+                        variant,
+                        1,
+                        0,
+                        0,
+                        u32::MAX,
+                    ]) {
+                        word.copy_from_slice(&v.to_le_bytes());
+                    }
+                    fs::write(&input, &bytes).unwrap();
+                    let digest = (0..3).fold(1u32 ^ 0x811c9dc5, |d, r| {
+                        (d.rotate_left(5) ^ lo).wrapping_add(hi ^ r ^ 0x9e3779b9)
+                    });
+                    let fields = if n > 128 {
+                        [4, 0, 0, 0, 0]
+                    } else if variant > 1 {
+                        [6, 0, 0, 0, 0]
+                    } else {
+                        [0, 3, lo, hi, digest]
+                    };
+                    for (word, v) in bytes[36..56].chunks_exact_mut(4).zip(fields) {
+                        word.copy_from_slice(&v.to_le_bytes());
+                    }
+                    fs::write(&expected, bytes).unwrap();
+                    check(
+                        diagnostic()
+                            .arg("--packet-file")
+                            .arg(&input)
+                            .arg("--expect-packet-file")
+                            .arg(&expected)
+                            .args([
+                                "--expect-return",
+                                if n > 128 || variant > 1 { "0" } else { "2" },
+                            ]),
+                        true,
+                    );
+                }
+            }
             "matmul" => {
                 let input = scratch.path().join("matmul.input.bin");
                 let expected = scratch.path().join("matmul.expected.bin");
@@ -153,9 +220,6 @@ fn verified_c_programs_match_xdp_packet_expectations() {
                     .arg("--expect-packet-file")
                     .arg(fixtures.join(format!("{name}.expected.bin")))
                     .args(["--expect-return", if network { "3" } else { "2" }]);
-                if name == "just_tx" {
-                    full.args(["--expect-array-u32", "rxcnt", "17", "1"]);
-                }
                 check(&mut full, true);
 
                 let mut short = diagnostic();
@@ -180,10 +244,6 @@ fn verified_c_programs_match_xdp_packet_expectations() {
                             "--expect-unchanged",
                             "--expect-return",
                             "2",
-                            "--expect-array-u32",
-                            "rxcnt",
-                            "17",
-                            "0",
                         ]);
                     }
                     _ => continue,

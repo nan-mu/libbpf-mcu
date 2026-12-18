@@ -41,7 +41,7 @@ Each program has one `report.md` with the source once and listings for the built
 
 ## Portable image layout
 
-`cargo run --locked -p mcu -- build` produces the release matrix without firmware or a target layout. The programs are `firewall`, `just_drop`, `just_tx`, `noop`, `prime`, `log2`, `copy`, `fletcher32`, `bsort`, `strcmp`, `matmul`, `case_swap` and `case_mark`. XPOST supplies HAL.
+`cargo run --locked -p mcu -- build` produces the release matrix without firmware or a target layout. The programs are `firewall`, `just_drop`, `just_tx`, `noop`, `prime`, `log2`, `copy`, `fletcher32`, `bsort`, `strcmp`, `matmul`, `map_array`, `map_hash`, `case_swap` and `case_mark`. XPOST supplies HAL.
 
 Each layout is a UTF-8 JSON object with `schema = "libbpf-mcu.portable-image.v1"` and the `program` and `mode` from the index.
 
@@ -81,7 +81,7 @@ Use a new or empty output directory for the first `cargo run --locked -p mcu -- 
 
 ## Publish program artifacts
 
-An explicit request to publish the current `nan-mu/libbpf-mcu` `main` authorizes the agent to build, tag, upload and publish the GitHub Release. The required release matrix is the 13 programs above with all three modes, for 39 deployment inputs. Keep the v3 program index and the [portable members](#program-layout).
+An explicit request to publish the current `nan-mu/libbpf-mcu` `main` authorizes the agent to build, tag, upload and publish the GitHub Release. The required release matrix is the 15 programs above with all three modes, for 45 deployment inputs. Keep the v3 program index and the [portable members](#program-layout).
 
 1. **Pin the build.** Confirm the destination and authenticated account with `gh repo view nan-mu/libbpf-mcu --json nameWithOwner` and `gh auth status --hostname github.com`. Fetch `main`, record its full SHA, and create a fresh detached worktree at that SHA with an empty `build/`. Initialize PREVAIL at the pinned revision or select a verified binary built from that revision with `PREVAIL`.
 2. **Build, archive and verify the batch locally.** In that worktree run the following with `$archives` set to a new absolute directory outside the checkout. Build the no-argument release matrix first. Release preparation verifies the full matrix, extracts and validates each archive, and compares the extracted files with the build. Any failed check stops preparation before tagging or uploading.

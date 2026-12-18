@@ -19,6 +19,33 @@ pub struct Call {
     pub ret: u32,
 }
 
+/// Keep raw registers in the report. Only ABI arguments participate in map calls.
+pub fn same_helper_trace(left: &[Call], right: &[Call]) -> bool {
+    left.len() == right.len()
+        && left.iter().zip(right).all(|(a, b)| {
+            let arity = match a.id {
+                1 | 3 => 2, // lookup, delete
+                2 => 4,     // update includes the value pointer and flags
+                _ => 5,
+            };
+            a.id == b.id && a.ret == b.ret && a.args[..arity] == b.args[..arity]
+        })
+}
+
+#[test]
+fn map_trace_compares_only_defined_arguments() {
+    let call = |id, args, ret| Call { id, args, ret };
+    let same = |a, b| same_helper_trace(&[a], &[b]);
+    let lookup = call(1, [10, 20, 0, 0, 0], 40);
+    assert!(same(lookup.clone(), call(1, [10, 20, 30, 0, 0], 40)));
+    assert!(!same(lookup.clone(), call(1, [10, 21, 0, 0, 0], 40)));
+    assert!(!same(lookup.clone(), call(1, [10, 20, 0, 0, 0], 41)));
+    assert!(!same(lookup, call(3, [10, 20, 0, 0, 0], 40)));
+    let update = call(2, [10, 20, 30, 0, 0], 0);
+    assert!(!same(update.clone(), call(2, [10, 20, 31, 0, 0], 0)));
+    assert!(!same(update, call(2, [10, 20, 30, 1, 0], 0)));
+}
+
 pub struct Stop {
     pub a0: u32,
     pub a1: u32,

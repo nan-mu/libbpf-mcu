@@ -154,7 +154,10 @@ pub fn case(
                 ("jit_termination", J::str(&o.jit.term)),
                 ("oracle_termination", J::str(&o.oracle.term)),
                 ("return_equal", J::Bool(o.jit.r0 == o.oracle.r0)),
-                ("trace_equal", J::Bool(o.jit.trace == o.oracle.trace)),
+                (
+                    "trace_equal",
+                    J::Bool(crate::rv::same_helper_trace(&o.jit.trace, &o.oracle.trace)),
+                ),
                 ("jit_trace", trace_json(&o.jit.trace)),
                 ("oracle_trace", trace_json(&o.oracle.trace)),
                 ("memory_regions", J::Arr(regions)),

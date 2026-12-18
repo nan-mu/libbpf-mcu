@@ -45,8 +45,13 @@ pub fn packet_world(
     for (n, name) in names.into_iter().enumerate() {
         let vmr = MAP0 + n as u32 * 0x40;
         let storage = STORE0 + n as u32 * STORE_STRIDE;
-        // Both engines use the same host ARRAY model for every map.
-        write_map(&mut mem, vmr, KIND_ARRAY, 4, 8, 256, storage)
+        // Model the two EXB2 fixtures with their declared type and u32 values.
+        let (kind, width, capacity) = match name.as_str() {
+            "exb_hash" => (host_abi::KIND_HASH, 4, 8),
+            "exb_array" => (KIND_ARRAY, 4, 8),
+            _ => (KIND_ARRAY, 8, 256),
+        };
+        write_map(&mut mem, vmr, kind, 4, width, capacity, storage)
             .map_err(|_| "map descriptor does not fit")?;
         maps.insert(name.clone(), vmr);
         watch.push(vmr as usize..vmr as usize + 24);

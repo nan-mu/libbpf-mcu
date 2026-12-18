@@ -19,6 +19,8 @@ const SOURCES: &[&str] = &[
     "experiments/exec_bench/fletcher32.c",
     "experiments/exec_bench/strcmp.c",
     "experiments/exec_bench/matmul.c",
+    "experiments/exec_bench/map_array.c",
+    "experiments/exec_bench/map_hash.c",
 ];
 
 fn main() {
