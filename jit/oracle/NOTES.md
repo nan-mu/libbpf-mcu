@@ -94,22 +94,24 @@ differing helper traces (`map = 0` vs `map = 0x3000`); two also differ in the
 returned action and in map storage. The trace comparison is what exposes the
 five that the return value alone would hide.
 
-## F2. ALU32 mod-by-zero: unresolved disagreement. 27 cases.
+## F2. MOD32 by zero
 
-**Status: still open, and now fully attributed.** 12 boundary probes and 15
-random seeds. The parent is adjudicating it against RFC 9669. Nothing on either
-side was changed to make these pass.
+[RFC 9669 §4.1](https://www.rfc-editor.org/rfc/rfc9669.html#section-4.1)
+requires MOD32 by zero to retain the low word and clear the high word. The
+JIT rejoins `put32` on both paths and the local VM widens a `u32`. In
+[the pinned rBPF interpreter](https://github.com/nan-mu/xpost/blob/9cb03b795c8d45c5d107cf8e63b90dca6f1dcb56/rbpf/src/interpreter.rs#L510-L528)
+both zero-divisor MOD32 arms leave the full register unchanged. DIV32 by
+zero correctly writes zero in all three implementations.
 
-The 15 random failures are the *same* question, not a memory bug. Evidence, all
-rerunnable with
-`cargo run --manifest-path jit/oracle/Cargo.toml --release --example modzero`:
+Reproduce the raw discrepancy and replay all 2,000 seeds with
+`cargo run --locked --manifest-path jit/oracle/Cargo.toml --release --example modzero`.
 
 - Every differing scratch word has an identical low 32 bits. Only the high 32
   differ. The same holds for the return value where it differs.
-- Inserting `mov32 dst, dst` after every ALU32 MOD/DIV forces the JIT's rule
-  (keep low 32, clear high 32) onto rbpf. For a nonzero divisor both engines
-  already zero-extend, so the insertion is a no-op there. After the insertion
-  all 15 cases pass: return value and all 128 scratch bytes identical.
+- The probe replay inserts `mov32 dst, dst` on rBPF alone after unsigned
+  MOD32 with a register or zero immediate divisor. A nonzero divisor already
+  produces a zero-extended result. All 15 seeds match the original JIT return
+  and all 128 scratch bytes after this change.
 - The example asserts that every jump still lands on the same instruction after
   the offset remap, so a broken remap cannot produce a trivial pass by exiting
   early. That guard caught a real bug in the guard itself during development
@@ -132,32 +134,11 @@ Exact instruction: `mod32 r0, r1`, opcode `0x9f`, `off = 0`.
 Same for the immediate form (`0x94`, `imm = 0`) and for a divisor whose low 32
 bits are zero (`0x8000000000000000`).
 
-- JIT rule: keep the low 32 bits, clear the high 32.
-- rbpf rule: leave all 64 bits unchanged. `interpreter.rs:526`,
-  `MOD32_REG if reg[_src] as u32 == 0 => ()`.
-
 All 27 failures differ **only** in the high 32 bits; verified programmatically.
 12 are boundary probes, 15 are random seeds. `seed428` is the clearest: the
 return value matches, and the only differing word is saved `r8`, whose instruction
 21 is `mod32 r8, 0`. Reproduce with
 `cargo run --manifest-path jit/oracle/Cargo.toml --example fuzzcase -- 428`.
-
-**I could not adjudicate this, and I am not guessing.** Two things worth knowing:
-
-- `jit/XPOST-ABI.md` states both "mod leaves the destination unchanged" and
-  "32 位模 0 保留低 32 位并清高 32 位". Those describe different behaviors. The
-  implementation does the latter.
-- The uBPF conformance vectors bundled with rbpf do not settle it.
-  `test_vm_mod_by_zero_imm` uses `mov32 r0, 1` and
-  `test_vm_mod_by_zero_reg_long` leaves `r0` at 0, so both destinations already
-  have zero upper halves. Neither distinguishes the two rules.
-
-Adjudication needs RFC 9669 §4.1 and the kernel's `___bpf_prog_run` ALU32_MOD
-path. I had neither text locally. Until then this stays a failure, not a pass
-and not a declared oracle gap.
-
-Note the blast radius is narrow: it needs a zero divisor **and** a nonzero upper
-half in the destination. No `tests/xdp` program reaches it.
 
 ## F3. Three rbpf defects. Outside this crate, in the xpost tree.
 
@@ -270,7 +251,7 @@ packet window was being compared for pure-ALU probes. It does not.
   jump landed on `exit` and skipped the stores, so the scratch stayed zero on
   both sides. That is the generator's intended behavior, not an artifact.
 
-The cause of all 15 random failures is F2's ALU32 mod/div-by-zero high-bit rule,
+The cause of all 15 random failures is F2's MOD32 zero-divisor rule,
 proven by the `modzero` experiment. No JIT memory bug was found. The only
 harness change here is the diff detail, which now names the differing offsets
 and both byte values instead of an opaque range.
@@ -280,7 +261,6 @@ and both byte values instead of an opaque range.
 - F1 is applied. Keep the regression case in `jit/tests/` that asserts a map
   lookup **hits**, not just that the two engines agree. Agreement was the
   property that hid F1, and F6 hid the stack-keyed half of it.
-- Adjudicate F2 against RFC 9669 §4.1 and the kernel's `___bpf_prog_run`
-  ALU32_MOD path, then fix the losing side. All 27 failures should clear
-  together; `modzero` is the check that they do.
+- Fix both rBPF MOD32 zero-divisor arms upstream. Once the pinned revision
+  includes that fix, verify raw agreement with `modzero` and remove the replay.
 - Consider reporting F3 upstream to qmonnet/rbpf.

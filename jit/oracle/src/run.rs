@@ -626,9 +626,19 @@ fn run_oracle(
     (side, adapted.patched, stack_patches)
 }
 
-/// Instruction probes carry no ctx and no helpers. `r1` is the scratch base on
-/// both sides, so no adaptation is needed.
+/// Compare the original instruction probe to unmodified rBPF.
 pub fn check_probe(insns: &[Insn], scratch_len: usize) -> Outcome {
+    compare_probe(insns, scratch_len, false)
+}
+
+/// rBPF's MOD32_IMM/REG zero arms leave all 64 bits intact. RFC 9669 §4.1
+/// requires clearing the high word. Replay rBPF alone for every applicable
+/// probe, even when both raw engines agree, so a shared error still fails.
+pub fn check_isa_probe(insns: &[Insn], scratch_len: usize) -> Outcome {
+    compare_probe(insns, scratch_len, true)
+}
+
+fn compare_probe(insns: &[Insn], scratch_len: usize, replay_mod32: bool) -> Outcome {
     let empty = HashMap::new();
     let no_maps = HashMap::new();
     let (jit, rv_bytes, relocs, split) = match compile_link(insns, &empty, &no_maps) {
@@ -638,21 +648,77 @@ pub fn check_probe(insns: &[Insn], scratch_len: usize) -> Outcome {
         }
         Err(side) => (side, 0, 0, None),
     };
-    let oracle = run_probe_oracle(insns, scratch_len);
-    let jit_watch = vec![DATA as usize..DATA as usize + scratch_len];
-    let oracle_watch = vec![0..scratch_len];
-    finish(
-        jit,
-        oracle,
-        &jit_watch,
-        &oracle_watch,
-        rv_bytes,
-        relocs,
-        Vec::new(),
-        Vec::new(),
-        split,
-        oracle_gap(insns),
-    )
+    let gap = oracle_gap(insns);
+    let compare = |jit, probe, split| {
+        finish(
+            jit,
+            run_probe_oracle(probe, scratch_len),
+            std::slice::from_ref(&(DATA as usize..DATA as usize + scratch_len)),
+            std::slice::from_ref(&(0..scratch_len)),
+            rv_bytes,
+            relocs,
+            Vec::new(),
+            Vec::new(),
+            split,
+            gap,
+        )
+    };
+    let raw = compare(jit, insns, split);
+    if !replay_mod32
+        || !raw.jit.ok
+        || !raw.oracle.ok
+        || gap.is_some()
+        || !insns.iter().any(needs_mod32_zext)
+    {
+        return raw;
+    }
+    let Some(adapted) = with_mod32_zext(insns) else {
+        return Outcome {
+            status: Status::Fail,
+            blame: "oracle-harness",
+            detail: "cannot remap probe jump after MOD32 zero-extension".into(),
+            ..raw
+        };
+    };
+    let mut checked = compare(raw.jit, &adapted, raw.executor_split);
+    checked.detail.push_str(&format!(
+        " (rBPF MOD32 zero-extension, raw {} — {})",
+        raw.status.as_str(),
+        raw.detail
+    ));
+    checked
+}
+
+fn needs_mod32_zext(i: &Insn) -> bool {
+    i.class() == CLASS_ALU && i.op() == ALU_MOD && i.off == 0 && (i.src_is_reg() || i.imm == 0)
+}
+
+/// Adapt the short, well-formed probe programs for the pinned rBPF interpreter.
+/// LDDW continuation words have opcode zero, so neither pass rewrites them.
+pub fn with_mod32_zext(insns: &[Insn]) -> Option<Vec<Insn>> {
+    let mut out = Vec::with_capacity(insns.len());
+    let mut map = Vec::with_capacity(insns.len());
+    for i in insns {
+        map.push(out.len());
+        out.push(*i);
+        if needs_mod32_zext(i) {
+            out.push(Insn {
+                code: CLASS_ALU | ALU_MOV | SRC_X,
+                dst: i.dst,
+                src: i.dst,
+                off: 0,
+                imm: 0,
+            });
+        }
+    }
+    for (pc, i) in insns.iter().enumerate() {
+        if matches!(i.class(), CLASS_JMP | CLASS_JMP32) && !matches!(i.op(), JMP_CALL | JMP_EXIT) {
+            let target = (pc + 1).checked_add_signed(i.off as isize)?;
+            let at = map[pc];
+            out[at].off = i16::try_from(*map.get(target)? as isize - at as isize - 1).ok()?;
+        }
+    }
+    Some(out)
 }
 
 fn run_probe_oracle(insns: &[Insn], scratch_len: usize) -> Side {

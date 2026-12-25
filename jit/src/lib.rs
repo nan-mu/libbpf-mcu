@@ -22,7 +22,7 @@
 //! - An unlinked `lddw` is four words: `lui`/`addi` for `lo`, then `hi`.
 //! - ALU64 `div`/`mod`, atomics, and tail calls are rejected.
 //! - RV32M `div` is not eBPF's div-by-zero. ALU32 div/mod branch around a zero
-//!   divisor: div becomes 0, mod leaves the destination unchanged.
+//!   divisor: div becomes 0, mod keeps the low word. Both clear the high word.
 
 #![forbid(unsafe_code)]
 

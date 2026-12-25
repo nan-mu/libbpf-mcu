@@ -386,13 +386,51 @@ fn run_program(
     cases.push(case);
 }
 
+#[test]
+fn mod32_reference_zero_extends_without_changing_the_jit_input() {
+    // The first jump skips one MOD32 and lands on the second. A stale
+    // displacement would land on the inserted MOV32 instead.
+    let prog = [
+        ins(CLASS_ALU64 | ALU_MOV | SRC_K, 0, 0, 0, -1),
+        ins(CLASS_JMP | JMP_JA, 0, 0, 1, 0),
+        ins(CLASS_ALU | ALU_MOD | SRC_K, 0, 0, 0, 0),
+        ins(CLASS_ALU | ALU_MOD | SRC_K, 0, 0, 0, 0),
+        exit(),
+    ];
+    let adapted = run::with_mod32_zext(&prog).unwrap();
+    assert_eq!(adapted[1].off, 2);
+    assert_eq!(adapted[4], prog[3]);
+    let raw = run::check_probe(&prog, probes::SCRATCH);
+    let checked = run::check_isa_probe(&prog, probes::SCRATCH);
+    assert_eq!(checked.status, Status::Pass, "{}", checked.detail);
+    assert_eq!(checked.oracle.r0, Some(0xffff_ffff));
+    assert_eq!(checked.jit.r0, Some(0xffff_ffff));
+    assert_eq!(checked.rv_bytes, raw.rv_bytes);
+    assert!(checked.detail.contains(&raw.detail));
+}
+
+#[test]
+fn mod32_replay_limits_rewrites_and_rejects_invalid_targets() {
+    let unchanged = [
+        ins(CLASS_ALU | ALU_DIV | SRC_K, 0, 0, 0, 0),
+        ins(CLASS_ALU | ALU_MOD | SRC_K, 0, 0, 0, 3),
+        ins(CLASS_ALU | ALU_MOD | SRC_X, 0, 1, 1, 0),
+        exit(),
+    ];
+    assert_eq!(run::with_mod32_zext(&unchanged).unwrap(), unchanged);
+    for off in [-2, 1] {
+        let jump = ins(CLASS_JMP | JMP_JA, 0, 0, off, 0);
+        assert_eq!(run::with_mod32_zext(&[jump, exit()]), None);
+    }
+}
+
 fn probe_suite(cases: &mut Vec<J>) {
     let pairs = vec![(
         run::DATA as usize..run::DATA as usize + probes::SCRATCH,
         0..probes::SCRATCH,
     )];
     for p in probes::all() {
-        let outcome = run::check_probe(&p.insns, probes::SCRATCH);
+        let outcome = run::check_isa_probe(&p.insns, probes::SCRATCH);
         cases.push(report::case("probe", &p.name, "boundary", &outcome, &pairs));
     }
 }
@@ -404,7 +442,7 @@ fn fuzz_suite(cases: &mut Vec<J>) {
     )];
     for seed in 1..=2000u64 {
         let insns = fuzz::program(seed, 16);
-        let outcome = run::check_probe(&insns, probes::SCRATCH);
+        let outcome = run::check_isa_probe(&insns, probes::SCRATCH);
         cases.push(report::case(
             "random",
             &format!("seed{seed}"),
@@ -572,7 +610,7 @@ fn differential() {
     let doc = J::Obj(vec![
         (
             "oracle",
-            J::str("rbpf v0.4.1 local fork at ../../../xpost/rbpf"),
+            J::str("rbpf v0.4.1 (Cargo.lock), probe MOD32 zero-extension per RFC 9669 §4.1"),
         ),
         ("summary", summary),
         ("cases", J::Arr(cases.clone())),

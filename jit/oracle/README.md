@@ -30,17 +30,23 @@ cargo run --manifest-path jit/oracle/Cargo.toml --release --example modzero
 
 `oracle-summary` groups cases by suite and status. `oracle-query` prints matching case records. `dump` prints the linked RV32
 image and both helper traces. `fuzzcase` reproduces one random seed and shows
-which scratch words differ. `modzero` attributes random failures to the open
-ALU32 mod/div-by-zero question (see `NOTES.md` F2).
+which scratch words differ. `modzero` compares raw rBPF results with the
+MOD32 replay and checks the remapped jumps (see [F2](NOTES.md#f2-mod32-by-zero)).
 
 ## Current result
 
-Read `results.json` for each run's case counts and statuses. The baseline
-includes an open ALU32 mod/div-by-zero disagreement about the destination's
-high 32 bits. The `modzero` example traces it in the seeded cases. See
-`NOTES.md` F2. The default test profile produced 27 failures and 523 unsupported
-cases at the PR8 review baseline. With overflow checks enabled, rbpf's `NEG64` panics on
-`i64::MIN` and those cases are recorded as unsupported.
+Read `results.json` for each run's counts. At `16cbb75` the raw comparison
+had 27 failures and 523 unsupported cases in 8,772 tests. The pinned rBPF
+interpreter treats unsigned MOD32 by zero as a 64-bit no-op.
+[RFC 9669 §4.1](https://www.rfc-editor.org/rfc/rfc9669.html#section-4.1)
+requires zeroing the upper word. DIV32 by zero already returns zero.
+
+For instruction probes and random programs with a potentially zero unsigned
+MOD32 divisor, `check_isa_probe` also runs rBPF with `mov32 dst, dst` after
+each such instruction. It remaps jumps and compares the same original JIT
+execution to this replay, including when the raw results agree. The case
+`detail` retains the raw status and differences. `check_probe` and
+`fuzzcase` still expose the raw comparison. Program-level cases are unchanged.
 
 ## What is compared
 
@@ -68,9 +74,9 @@ semantics are therefore identical on both sides and are *not* under test. This
 isolates the translation. It also means a bug inside `dispatch` is invisible
 here.
 
-The map model is the one from `jit/src/check.rs`: every map is an ARRAY of 256
-eight-byte values, whatever the object's `.maps` section declares. A HASH program
-such as `firewall` meets array semantics on both sides.
+The [host map model](../XPOST-ABI.md#map) selects an eight-entry HASH for
+`exb_hash` and an eight-entry ARRAY for `exb_array`, both with four-byte values.
+Other symbols, including `blacklist`, use a 256-entry ARRAY of eight-byte values.
 
 ### The ctx adaptation, and why it is unavoidable
 
@@ -200,7 +206,6 @@ the same return value and the same final memory. A divergence is recorded as
 
 - **Map semantics.** Shared by construction, as above. A `dispatch` bug is
   invisible to this crate.
-- **HASH maps.** Every map is modeled as an ARRAY.
 - **The firmware.** Nothing here runs on an ESP32-C3. The RV32 image is executed
   by an interpreter, not by silicon, and the Compact ELF V0 container, slot
   capacity, linker script and `helper_dispatcher` address are not exercised.
@@ -210,8 +215,8 @@ the same return value and the same final memory. A divergence is recorded as
   records unsupported executions.
 - **SDIV/SMOD.** rbpf has no signed div/mod, so these instructions have no
   independent oracle.
-- **ALU32 mod/div-by-zero.** The open disagreement is described in
-  `NOTES.md` F2 and reproduced by `modzero`.
+- **Raw rBPF MOD32 by zero.** The replay above supplies the upper-word rule
+  for probes. The pinned interpreter alone cannot validate it.
 - **Stack depth.** The JIT fixes the BPF stack at 512 bytes and does not read the
   verifier's `stack_depth`.
 
