@@ -75,6 +75,7 @@ pub fn execute(
                     && insn.src_is_reg()
                     && insn.imm == 1
                     && insn.off == 0
+                    && insn.dst == insn.src
                 {
                     dst & 0xffff_ffff
                 } else {

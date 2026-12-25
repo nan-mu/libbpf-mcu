@@ -250,6 +250,30 @@ fn alu32_bswap_widths() {
 }
 
 #[test]
+fn mov32_zext_flag_with_distinct_regs_copies_src() {
+    // imm=1, off=0 on ALU32 MOV is only a zext shortcut when dst == src.
+    // With dst != src it must still copy lo(src) into lo(dst) and clear hi(dst).
+    let mut prog = Vec::new();
+    prog.extend(words(0, 0xaaaa_aaaa_bbbb_bbbb));
+    prog.extend(words(1, 0x1111_1111_2222_3333));
+    prog.push(insn(CLASS_ALU | ALU_MOV | SRC_X, 0, 1, 0, 1));
+    prog.push(exit());
+    let mem = vec![0u8; MEM_BYTES];
+    let report = compare(&prog, &HashMap::new(), &HashMap::new(), &mem, 0, &[]);
+    assert_eq!(report.status, "pass", "{}", report.detail);
+    assert_eq!(report.r0, Some(0x2222_3333));
+
+    // When dst == src, it zeroes the upper 32 bits and preserves the lower 32.
+    let mut prog_same = Vec::new();
+    prog_same.extend(words(0, 0xaaaa_aaaa_bbbb_bbbb));
+    prog_same.push(insn(CLASS_ALU | ALU_MOV | SRC_X, 0, 0, 0, 1));
+    prog_same.push(exit());
+    let report_same = compare(&prog_same, &HashMap::new(), &HashMap::new(), &mem, 0, &[]);
+    assert_eq!(report_same.status, "pass", "{}", report_same.detail);
+    assert_eq!(report_same.r0, Some(0xbbbb_bbbb));
+}
+
+#[test]
 fn link_rejects_a_zero_or_missing_address() {
     let mut symbols = HashMap::new();
     symbols.insert(0u64, "counter".into());
