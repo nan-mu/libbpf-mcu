@@ -37,6 +37,16 @@ cargo test --locked --workspace --exclude xpost-jit-oracle
 
 See the [test guide](tests/README.md) for the real toolchain tests, full matrix, native reference comparisons and Oracle.
 
+## Current status (`efbee4e`)
+
+- **Build matrix:** all 15 programs under `experiments/` (including `map_array` and `map_hash`; `just_tx.c` removed `rxcnt` in `2363761`) build across all 3 portable modes and pass PREVAIL plus `mcu-object verify`.
+- **Recent fixes (PR #11 / PR #12):**
+  - `MOV32` zero-extension fast path restricted to `dst == src`; `SHT_RELA` non-zero addends, `sym_idx == 0`, and non-`SHT_STRTAB` rejected.
+  - `host_abi`: `HASH` insertion validates/snapshots value bytes before copying key and setting `used = 1`; `delete`, `lookup`, `align4`, and `hash_stride` use checked arithmetic and bounds checks.
+  - `Reloc::map_lddw_symbol` unifies `MapLddw` validation across `crates/mcu-jit` and the runtime linker (`apply_relocations`); [jit/XPOST-ABI.md](jit/XPOST-ABI.md) matches `check.rs`.
+- **Differential Oracle:** against pinned `rbpf v0.4.1`, the raw suite at `16cbb75` had **8,222 pass / 27 fail / 523 unsupported** out of 8,772. All 27 failures occur in the upper 32 bits after unsigned `MOD32` by zero, where pinned `rbpf` omits RFC 9669 §4.1 zero extension. With probe-side `MOD32` zero-extension replay (`efbee4e`), the suite reports **8,249 pass / 0 fail / 523 unsupported** while keeping raw diffs in each case `detail`.
+- **Cross-tool verification:** Sailspan (`2631ffb`) completed a separate static/symbolic Stage 2 rerun against `efbee4e` (36/39 comparable machines byte-identical to historical `917cceb7`; network strict `effects` 14/15 `Equivalent` with only `firewall-jit` at 6 vs 12 barriers, isolated 15/15 `Equivalent`; EXB2 v6 single fixed 8,258B requests 24/24 `Equivalent`; no new QEMU run). See `sailspan/docs/stage2/README.md`.
+
 ## License
 
 Repository code is licensed under [MIT](LICENSE). SDK headers retain their SPDX licenses. The PREVAIL submodule and its dependencies retain their own notices.
