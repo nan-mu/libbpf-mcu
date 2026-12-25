@@ -1,15 +1,9 @@
-//! Attribute a random failure to the ALU32 mod/div-by-zero high-bit question.
+//! Reproduce raw rBPF MOD32 failures and check the RFC 9669 §4.1 replay.
 //!
 //! `cargo run --manifest-path jit/oracle/Cargo.toml --release --example modzero`
 //!
-//! The experiment inserts `mov32 dst, dst` after every ALU32 MOD/DIV. For a
-//! nonzero divisor both engines already zero-extend, so the insertion is a
-//! no-op there. For a zero divisor it forces the JIT's rule (keep low 32, clear
-//! high 32) onto rbpf. If a failing case becomes identical after the insertion,
-//! the whole difference flowed through that rule and nothing else.
-//!
-//! This changes no verdict in the suite. It is a diagnostic for the open
-//! ALU32 question, not a fix for either engine.
+//! Only the rBPF side receives the extra MOV32. The JIT runs the original
+//! program. Check every remapped branch independently before counting a match.
 
 use xpost_jit::isa::*;
 use xpost_jit::Insn;
@@ -17,48 +11,6 @@ use xpost_jit_oracle::{fuzz, probes, run};
 
 fn is_lddw(i: Insn) -> bool {
     i.class() == CLASS_LD && i.size() == SIZE_DW && i.mode() == MODE_IMM
-}
-
-fn force_zero_extend(insns: &[Insn]) -> Vec<Insn> {
-    let mut wide = vec![false; insns.len()];
-    let mut pc = 0;
-    while pc < insns.len() {
-        if is_lddw(insns[pc]) {
-            wide[pc + 1] = true;
-            pc += 2;
-        } else {
-            pc += 1;
-        }
-    }
-    let mut out: Vec<Insn> = Vec::new();
-    let mut map = vec![0usize; insns.len() + 1];
-    for pc in 0..insns.len() {
-        map[pc] = out.len();
-        out.push(insns[pc]);
-        let i = insns[pc];
-        if !wide[pc] && i.class() == CLASS_ALU && matches!(i.op(), ALU_MOD | ALU_DIV) {
-            out.push(Insn {
-                code: CLASS_ALU | ALU_MOV | SRC_X,
-                dst: i.dst,
-                src: i.dst,
-                off: 0,
-                imm: 0,
-            });
-        }
-    }
-    map[insns.len()] = out.len();
-    for pc in 0..insns.len() {
-        let i = insns[pc];
-        let jumps = matches!(i.class(), CLASS_JMP | CLASS_JMP32)
-            && !matches!(i.op(), JMP_EXIT | JMP_CALL);
-        if !jumps {
-            continue;
-        }
-        let target = (pc as i32 + 1 + i.off as i32) as usize;
-        let at = map[pc];
-        out[at].off = (map[target] as i32 - at as i32 - 1) as i16;
-    }
-    out
 }
 
 fn high32_only(o: &run::Outcome) -> bool {
@@ -95,7 +47,9 @@ fn remap_preserves_targets(orig: &[Insn], out: &[Insn]) -> bool {
         n += 1;
         if !wide[pc]
             && orig[pc].class() == CLASS_ALU
-            && matches!(orig[pc].op(), ALU_MOD | ALU_DIV)
+            && orig[pc].op() == ALU_MOD
+            && orig[pc].off == 0
+            && (orig[pc].src_is_reg() || orig[pc].imm == 0)
         {
             n += 1;
         }
@@ -114,7 +68,8 @@ fn remap_preserves_targets(orig: &[Insn], out: &[Insn]) -> bool {
         let at = map[pc];
         let landed = (at as i32 + 1 + out[at].off as i32) as usize;
         // The target may itself be a jump, whose off is legitimately rewritten.
-        let same = |a: Insn, b: Insn| (a.code, a.dst, a.src, a.imm) == (b.code, b.dst, b.src, b.imm);
+        let same =
+            |a: Insn, b: Insn| (a.code, a.dst, a.src, a.imm) == (b.code, b.dst, b.src, b.imm);
         if landed != map[target] || !same(out[landed], orig[target]) {
             return false;
         }
@@ -134,18 +89,17 @@ fn main() {
     let mut unexplained = Vec::new();
     for seed in seeds {
         let insns = fuzz::program(seed, 16);
+        let transformed = run::with_mod32_zext(&insns).expect("invalid remapped branch");
+        assert!(
+            remap_preserves_targets(&insns, &transformed),
+            "seed{seed} changed jump targets"
+        );
         let base = run::check_probe(&insns, probes::SCRATCH);
         if base.status != run::Status::Fail {
             continue;
         }
         failing += 1;
-        let transformed = force_zero_extend(&insns);
-        if !remap_preserves_targets(&insns, &transformed) {
-            println!("seed{seed:<5} BAD REMAP: jump targets changed, result discarded");
-            unexplained.push(seed);
-            continue;
-        }
-        let forced = run::check_probe(&transformed, probes::SCRATCH);
+        let forced = run::check_isa_probe(&insns, probes::SCRATCH);
         let ok = forced.status == run::Status::Pass;
         let low = high32_only(&base);
         println!(
@@ -161,8 +115,10 @@ fn main() {
             println!("    residual: {}", forced.detail);
         }
     }
-    println!("\n{failing} failing seeds, {explained} explained by the ALU32 mod/div-by-zero rule");
+    println!(
+        "\n{failing} failing seeds, {explained} explained by the rBPF MOD32 zero-divisor rule"
+    );
     if !unexplained.is_empty() {
-        println!("not explained: {unexplained:?}");
+        panic!("not explained: {unexplained:?}");
     }
 }

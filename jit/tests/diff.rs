@@ -128,6 +128,28 @@ fn div_mod_signed_and_zero() {
 }
 
 #[test]
+fn alu32_div_mod_by_zero_clear_the_upper_word() {
+    let mem = vec![0u8; MEM_BYTES];
+    // R0 lives in registers and R8 is spilled. Both must write back a full u64.
+    for dst in [0, 8] {
+        for off in [0, 1] {
+            for (mode, src) in [(SRC_K, 0), (SRC_X, 1)] {
+                for (op, expected) in [(ALU_DIV, 0), (ALU_MOD, 0x8000_0007)] {
+                    let mut prog = words(dst, 0xaaaa_bbbb_8000_0007).to_vec();
+                    prog.extend(words(1, 0x8000_0000_0000_0000));
+                    prog.push(insn(CLASS_ALU | op | mode, dst, src, off, 0));
+                    prog.push(insn(CLASS_ALU64 | ALU_MOV | SRC_X, 0, dst, 0, 0));
+                    prog.push(exit());
+                    let report = compare(&prog, &HashMap::new(), &HashMap::new(), &mem, 0, &[]);
+                    assert_eq!(report.status, "pass", "{}", report.detail);
+                    assert_eq!(report.r0, Some(expected), "{prog:?}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn jumps_on_signs_and_zero() {
     let vals = [
         0i64,
@@ -271,6 +293,37 @@ fn mov32_zext_flag_with_distinct_regs_copies_src() {
     let report_same = compare(&prog_same, &HashMap::new(), &HashMap::new(), &mem, 0, &[]);
     assert_eq!(report_same.status, "pass", "{}", report_same.detail);
     assert_eq!(report_same.r0, Some(0xbbbb_bbbb));
+}
+
+#[test]
+fn map_lddw_links_only_supported_encodings() {
+    let symbols = HashMap::from([(0, "counter".to_owned())]);
+    let maps = HashMap::from([("counter".to_owned(), 0x3000)]);
+    let input = xpost_jit::LinkIn {
+        helper: xpost_jit::HELPER,
+        maps: &maps,
+    };
+    for (src, imm, valid) in [
+        (0, 0, true),
+        (PSEUDO_MAP_FD, 0, true),
+        (2, 0, false),
+        (6, 0, false),
+        (0, 1, false),
+        (PSEUDO_MAP_FD, -1, false),
+    ] {
+        let prog = [
+            insn(CLASS_LD | SIZE_DW | MODE_IMM, 1, src, 0, imm),
+            insn(0, 0, 0, 0, 0),
+            exit(),
+        ];
+        let image = xpost_jit::compile(&prog, &symbols).unwrap();
+        for linked in [
+            xpost_jit::link(&image, &input),
+            xpost_jit::link_at_zero(&image, &maps),
+        ] {
+            assert_eq!(linked.is_ok(), valid, "src={src}, imm={imm}: {linked:?}");
+        }
+    }
 }
 
 #[test]

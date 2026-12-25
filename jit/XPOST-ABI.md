@@ -28,9 +28,9 @@ BPF 到 BPF 的调用直接拒绝。尾调用拒绝。
 
 `lddw` 链接进去的是 map 的 VMR 地址，不是 value 的存储地址。地址 0 会拒绝。
 
-主机差分测试在 VMR 处写 `MAP1` 描述符，value 放在描述符里的 `storage`。`check_packet` 给每个 map 分配这个描述符，但一律按 256 项的数组建模。它不读对象的 map 段，所以一个 HASH 程序在主机上遇到的是数组语义。这不是固件的别名表，固件用 VMR 地址查自己的表。
+主机差分测试在 VMR 处写 `MAP1` 描述符，value 放在描述符指定的 `storage` 区域。`check_packet` 通过 `packet_world` 按符号名选择模型，不读取对象的 map 段。所有 key 均为 4 字节。`exb_hash` 使用 8 项 HASH，`exb_array` 使用 8 项 ARRAY，两者的 value 均为 4 字节。其余符号（包括 `blacklist`）使用 256 项 ARRAY，value 为 8 字节。固件用 VMR 地址查自己的表。
 
-`link` 检查 `lddw` 那四个字还是 `lui`/`addi` 的占位形状，也检查 helper 的 `jalr` 没有被改写。形状不对就报错。BPF 到 BPF 的调用在 `compile` 就拒绝。
+链接器和 portable 镜像只接受带符号、`src_reg` 为 0 或 `PSEUDO_MAP_FD` 且 `imm` 为 0 的 map 重定位。`link` 检查 `lddw` 那四个字还是 `lui`/`addi` 的占位形状，也检查 helper 的 `jalr` 没有被改写。形状不对就报错。BPF 到 BPF 的调用在 `compile` 就拒绝。
 
 ## 内存和算术
 

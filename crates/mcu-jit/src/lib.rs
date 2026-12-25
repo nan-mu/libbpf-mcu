@@ -2,9 +2,7 @@ use std::{collections::HashMap, fs, path::Path};
 
 use anyhow::{Context, Result, bail};
 use mcu_image::{Fixup, FixupKind, Layout, Map, Mode, Region, RegionKind, map_record};
-use xpost_jit::{
-    Image, Reloc, RelocKind, check_rv32im, compile, isa::PSEUDO_MAP_FD, link_at_zero, load_bpf,
-};
+use xpost_jit::{Image, Reloc, RelocKind, check_rv32im, compile, link_at_zero, load_bpf};
 
 pub fn compile_object(input: &Path) -> Result<(Image, Vec<Map>)> {
     let loaded = load_bpf(input, None).map_err(|e| anyhow::anyhow!("{e}"))?;
@@ -77,10 +75,7 @@ pub fn portable(input: &Path) -> Result<(Layout, Vec<u8>)> {
 fn classify_fixup(reloc: &Reloc) -> Result<(FixupKind, &str)> {
     match reloc.kind {
         RelocKind::Call if reloc.symbol.is_none() => Ok((FixupKind::CallAbs, "helper_dispatcher")),
-        RelocKind::Lddw if reloc.imm == 0 && matches!(reloc.src_reg, 0 | PSEUDO_MAP_FD) => Ok((
-            FixupKind::MapLddw,
-            reloc.symbol.as_deref().context("map symbol missing")?,
-        )),
+        RelocKind::Lddw => Ok((FixupKind::MapLddw, reloc.map_lddw_symbol()?)),
         _ => bail!("unsupported JIT relocation at BPF pc {}", reloc.bpf_pc),
     }
 }
@@ -88,6 +83,7 @@ fn classify_fixup(reloc: &Reloc) -> Result<(FixupKind, &str)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use xpost_jit::isa::PSEUDO_MAP_FD;
 
     fn lddw_reloc(src_reg: u8) -> Reloc {
         Reloc {
@@ -112,5 +108,11 @@ mod tests {
         );
         assert!(classify_fixup(&lddw_reloc(2)).is_err());
         assert!(classify_fixup(&lddw_reloc(6)).is_err());
+        let mut addend = lddw_reloc(PSEUDO_MAP_FD);
+        addend.imm = 1;
+        assert!(classify_fixup(&addend).is_err());
+        let mut unnamed = lddw_reloc(PSEUDO_MAP_FD);
+        unnamed.symbol = None;
+        assert!(classify_fixup(&unnamed).is_err());
     }
 }

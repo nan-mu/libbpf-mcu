@@ -55,14 +55,14 @@ fn lookup(mem: &mut [u8], map: u32, key: u32) -> Option<u32> {
             if index >= desc.max_entries {
                 return Some(0);
             }
-            Some(
-                desc.storage
-                    .wrapping_add(index.wrapping_mul(desc.value_size)),
-            )
+            desc.storage
+                .checked_add(index.checked_mul(desc.value_size)?)
         }
         KIND_HASH => {
             let slot = find_hash(mem, &desc, key, false)?;
-            Some(slot)
+            let value = hash_value(&desc, slot)?;
+            byte_range(mem, value, desc.value_size)?;
+            Some(value)
         }
         _ => Some(0),
     }
@@ -78,16 +78,25 @@ fn update(mem: &mut [u8], map: u32, key: u32, value: u32) -> Option<u32> {
             }
             let dst = desc
                 .storage
-                .wrapping_add(index.wrapping_mul(desc.value_size));
+                .checked_add(index.checked_mul(desc.value_size)?)?;
             copy_bytes(mem, value, dst, desc.value_size)?;
             Some(0)
         }
         KIND_HASH => {
             let slot = find_hash(mem, &desc, key, true)?;
-            if slot == 0 {
-                return Some(u32::MAX);
+            let dst = hash_value(&desc, slot)?;
+            if get_u32(mem, slot)? == 0 {
+                // The source can overlap the new key. Snapshot it before any
+                // write and publish the slot only after both copies succeed.
+                let src = byte_range(mem, value, desc.value_size)?;
+                let dst = byte_range(mem, dst, desc.value_size)?;
+                let bytes = mem[src].to_vec();
+                copy_bytes(mem, key, slot.checked_add(4)?, desc.key_size)?;
+                mem[dst].copy_from_slice(&bytes);
+                put_u32(mem, slot as usize, 1);
+            } else {
+                copy_bytes(mem, value, dst, desc.value_size)?;
             }
-            copy_bytes(mem, value, slot, desc.value_size)?;
             Some(0)
         }
         _ => Some(u32::MAX),
@@ -99,31 +108,9 @@ fn delete(mem: &mut [u8], map: u32, key: u32) -> Option<u32> {
     if desc.kind != KIND_HASH {
         return Some(u32::MAX);
     }
-    let stride = hash_stride(&desc)?;
-    let key_size = desc.key_size as usize;
-    let key_at = key as usize;
-    if key_at
-        .checked_add(key_size)
-        .map(|e| e > mem.len())
-        .unwrap_or(true)
-    {
-        return None;
-    }
-    for i in 0..desc.max_entries {
-        let slot = desc.storage.wrapping_add(i.wrapping_mul(stride as u32)) as usize;
-        let end = slot.checked_add(4)?.checked_add(key_size)?;
-        if end > mem.len() {
-            return None;
-        }
-        if get_u32(mem, slot as u32)? == 0 {
-            continue;
-        }
-        if mem[slot + 4..end] == mem[key_at..key_at + key_size] {
-            put_u32(mem, slot, 0);
-            return Some(0);
-        }
-    }
-    Some(u32::MAX)
+    let slot = find_hash(mem, &desc, key, false)?;
+    put_u32(mem, slot as usize, 0);
+    Some(0)
 }
 
 struct Desc {
@@ -139,11 +126,11 @@ fn desc(mem: &[u8], map: u32) -> Option<Desc> {
         return None;
     }
     Some(Desc {
-        kind: get_u32(mem, map.wrapping_add(4))?,
-        key_size: get_u32(mem, map.wrapping_add(8))?,
-        value_size: get_u32(mem, map.wrapping_add(12))?,
-        max_entries: get_u32(mem, map.wrapping_add(16))?,
-        storage: get_u32(mem, map.wrapping_add(20))?,
+        kind: get_u32(mem, map.checked_add(4)?)?,
+        key_size: get_u32(mem, map.checked_add(8)?)?,
+        value_size: get_u32(mem, map.checked_add(12)?)?,
+        max_entries: get_u32(mem, map.checked_add(16)?)?,
+        storage: get_u32(mem, map.checked_add(20)?)?,
     })
 }
 
@@ -165,79 +152,53 @@ pub(crate) fn read_array_u32(mem: &[u8], map: u32, key: u32) -> Option<u32> {
     )
 }
 
-fn find_hash(mem: &mut [u8], desc: &Desc, key: u32, insert: bool) -> Option<u32> {
-    let stride = hash_stride(desc)? as u32;
-    let key_size = desc.key_size as usize;
-    let key_at = key as usize;
-    if key_at
-        .checked_add(key_size)
-        .map(|e| e > mem.len())
-        .unwrap_or(true)
-    {
-        return None;
-    }
-    let mut empty: Option<u32> = None;
+/// Return the flag address of a matching slot, or the first vacancy for insertion.
+fn find_hash(mem: &[u8], desc: &Desc, key: u32, insert: bool) -> Option<u32> {
+    let stride = hash_stride(desc)?;
+    let key = &mem[byte_range(mem, key, desc.key_size)?];
+    let mut empty = None;
     for i in 0..desc.max_entries {
-        let slot = desc.storage.wrapping_add(i.wrapping_mul(stride));
-        let used = get_u32(mem, slot)?;
-        if used == 0 {
-            if empty.is_none() {
+        let slot = desc.storage.checked_add(i.checked_mul(stride)?)?;
+        if get_u32(mem, slot)? == 0 {
+            if insert && empty.is_none() {
                 empty = Some(slot);
             }
             continue;
         }
-        let start = slot as usize + 4;
-        if start
-            .checked_add(key_size)
-            .map(|e| e > mem.len())
-            .unwrap_or(true)
-        {
-            return None;
-        }
-        if mem[start..start + key_size] == mem[key_at..key_at + key_size] {
-            return Some(slot.wrapping_add(4 + align4(desc.key_size)));
+        let stored = byte_range(mem, slot.checked_add(4)?, desc.key_size)?;
+        if &mem[stored] == key {
+            return Some(slot);
         }
     }
-    if !insert {
-        return Some(0);
-    }
-    let slot = empty?;
-    copy_bytes(mem, key, slot.wrapping_add(4), desc.key_size)?;
-    put_u32(mem, slot as usize, 1);
-    Some(slot.wrapping_add(4 + align4(desc.key_size)))
+    empty
 }
 
-fn hash_stride(desc: &Desc) -> Option<usize> {
-    let body = 4usize
-        .checked_add(align4(desc.key_size) as usize)?
-        .checked_add(align4(desc.value_size) as usize)?;
-    Some(align4(body as u32) as usize)
+fn hash_value(desc: &Desc, slot: u32) -> Option<u32> {
+    slot.checked_add(4)?.checked_add(align4(desc.key_size)?)
 }
 
-fn align4(n: u32) -> u32 {
-    n.wrapping_add(3) & !3
+fn hash_stride(desc: &Desc) -> Option<u32> {
+    hash_value(desc, 0)?.checked_add(align4(desc.value_size)?)
+}
+
+fn align4(n: u32) -> Option<u32> {
+    Some(n.checked_add(3)? & !3)
+}
+
+fn byte_range(mem: &[u8], addr: u32, len: u32) -> Option<std::ops::Range<usize>> {
+    let end = addr.checked_add(len)? as usize;
+    (end <= mem.len()).then_some(addr as usize..end)
 }
 
 fn copy_bytes(mem: &mut [u8], src: u32, dst: u32, len: u32) -> Option<()> {
-    let n = len as usize;
-    let src = src as usize;
-    let dst = dst as usize;
-    if src.checked_add(n).map(|e| e > mem.len()).unwrap_or(true)
-        || dst.checked_add(n).map(|e| e > mem.len()).unwrap_or(true)
-    {
-        return None;
-    }
-    if src == dst || n == 0 {
-        return Some(());
-    }
-    let tmp = mem[src..src + n].to_vec();
-    mem[dst..dst + n].copy_from_slice(&tmp);
+    let src = byte_range(mem, src, len)?;
+    let dst = byte_range(mem, dst, len)?;
+    mem.copy_within(src, dst.start);
     Some(())
 }
 
 fn get_u32(mem: &[u8], addr: u32) -> Option<u32> {
-    let at = addr as usize;
-    let bytes: [u8; 4] = mem.get(at..at + 4)?.try_into().ok()?;
+    let bytes: [u8; 4] = mem[byte_range(mem, addr, 4)?].try_into().ok()?;
     Some(u32::from_le_bytes(bytes))
 }
 
@@ -264,11 +225,9 @@ mod tests {
     #[test]
     fn hash_insert_does_not_mark_slot_when_key_copy_fails() {
         let mut mem = vec![0u8; 40];
-        // Storage starts at 32 with room for only the 4-byte used flag and 4 bytes of key,
-        // while key_size is 8, so copy_bytes into slot+4 fails.
+        // Storage fits only the 4-byte flag and half of the 8-byte key.
         write_map(&mut mem, 0, KIND_HASH, 8, 4, 1, 32).unwrap();
-        let desc = desc(&mem, 0).unwrap();
-        assert_eq!(find_hash(&mut mem, &desc, 24, true), None);
+        assert_eq!(dispatch(&mut mem, [2, 0, 24, 28, 0, 0]), u32::MAX);
         assert_eq!(get_u32(&mem, 32), Some(0));
     }
 
@@ -277,5 +236,63 @@ mod tests {
         let mut mem = vec![1, 2, 3, 4, 5, 6, 7, 8];
         assert_eq!(copy_bytes(&mut mem, 0, 2, 4), Some(()));
         assert_eq!(mem, vec![1, 2, 1, 2, 3, 4, 7, 8]);
+    }
+
+    #[test]
+    fn hash_update_does_not_mark_slot_when_value_copy_fails() {
+        // Invalid source, then a destination with room for the flag and key only.
+        for (len, value) in [(64, 62), (42, 28)] {
+            let mut mem = vec![0u8; len];
+            write_map(&mut mem, 0, KIND_HASH, 4, 4, 1, 32).unwrap();
+            put_u32(&mut mem, 24, 7);
+            let before = mem.clone();
+            assert_eq!(dispatch(&mut mem, [2, 0, 24, value, 0, 0]), u32::MAX);
+            assert_eq!(mem, before);
+            assert_eq!(dispatch(&mut mem, [1, 0, 24, 0, 0, 0]), 0);
+        }
+    }
+
+    #[test]
+    fn hash_insert_reads_value_before_overwriting_aliased_key_storage() {
+        let mut mem = vec![0u8; 64];
+        write_map(&mut mem, 0, KIND_HASH, 3, 4, 1, 32).unwrap();
+        put_u32(&mut mem, 24, 7);
+        put_u32(&mut mem, 36, 42);
+        assert_eq!(dispatch(&mut mem, [2, 0, 24, 36, 0, 0]), 0);
+        assert_eq!(dispatch(&mut mem, [1, 0, 24, 0, 0, 0]), 40);
+        assert_eq!(get_u32(&mem, 40), Some(42));
+        let before = mem.clone();
+        assert_eq!(dispatch(&mut mem, [2, 0, 24, 63, 0, 0]), u32::MAX);
+        assert_eq!(mem, before);
+        assert_eq!(dispatch(&mut mem, [3, 0, 24, 0, 0, 0]), 0);
+        assert_eq!(dispatch(&mut mem, [1, 0, 24, 0, 0, 0]), 0);
+    }
+
+    #[test]
+    fn align4_and_hash_stride_reject_overflow() {
+        assert_eq!(align4(u32::MAX), None);
+        assert_eq!(align4(u32::MAX - 2), None);
+        let mut mem = vec![0u8; 64];
+        assert_eq!(align4(u32::MAX - 3), Some(u32::MAX - 3));
+        for (key, value) in [(u32::MAX, 4), (4, u32::MAX), (4, u32::MAX - 7)] {
+            write_map(&mut mem, 0, KIND_HASH, key, value, 1, 32).unwrap();
+            assert_eq!(hash_stride(&desc(&mem, 0).unwrap()), None);
+            assert_eq!(dispatch(&mut mem, [1, 0, 24, 0, 0, 0]), 0);
+            assert_eq!(dispatch(&mut mem, [3, 0, 24, 0, 0, 0]), u32::MAX);
+        }
+    }
+
+    #[test]
+    fn hash_slot_overflow_cannot_alias_the_descriptor() {
+        let mut mem = vec![0u8; 64];
+        // A wrapping second slot would land at 16, treating max_entries as
+        // the used flag and the storage address as the matching key.
+        write_map(&mut mem, 0, KIND_HASH, 4, 0xffff_ffe8, 2, 32).unwrap();
+        put_u32(&mut mem, 24, 32);
+        let before = mem.clone();
+        assert_eq!(dispatch(&mut mem, [1, 0, 24, 0, 0, 0]), 0);
+        assert_eq!(dispatch(&mut mem, [2, 0, 24, 28, 0, 0]), u32::MAX);
+        assert_eq!(dispatch(&mut mem, [3, 0, 24, 0, 0, 0]), u32::MAX);
+        assert_eq!(mem, before);
     }
 }

@@ -49,6 +49,29 @@ pub struct Reloc {
     pub symbol: Option<String>,
 }
 
+impl Reloc {
+    /// Clang can leave src_reg at zero when the ELF relocation names the map.
+    /// Neither linker supports other pseudo loads or map addends.
+    pub fn map_lddw_symbol(&self) -> Result<&str, JitError> {
+        if self.kind != RelocKind::Lddw
+            || !matches!(self.src_reg, 0 | PSEUDO_MAP_FD)
+            || self.imm != 0
+        {
+            return Err(JitError::Unresolved {
+                what: "map lddw",
+                detail: format!(
+                    "unsupported {:?} at bpf pc {} (src_reg={}, imm={})",
+                    self.kind, self.bpf_pc, self.src_reg, self.imm
+                ),
+            });
+        }
+        self.symbol.as_deref().ok_or_else(|| JitError::Unresolved {
+            what: "lddw",
+            detail: format!("bpf pc {} has no symbol", self.bpf_pc),
+        })
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Image {
     pub code: Vec<u32>,
@@ -860,8 +883,8 @@ fn emit_alu32_reg(code: &mut Vec<u32>, rd: u8, rs: u8, op: u8, signed: bool) {
 }
 
 fn emit_div32(code: &mut Vec<u32>, rd: u8, rs: u8, signed: bool, is_mod: bool) {
-    // eBPF: div by zero yields 0; mod by zero leaves the destination.
-    // RV32M div/rem do not.
+    // On zero, DIV32 writes zero and MOD32 keeps the low word. Both paths
+    // rejoin before put32 clears the upper word (RFC 9669 §4.1).
     if is_mod {
         let beq_at = code.len();
         code.push(0);
@@ -1444,13 +1467,7 @@ fn apply_relocations(image: &Image, input: &LinkIn<'_>) -> Result<Vec<u32>, JitE
             }
             RelocKind::Call => patch_call(&mut code, reloc.rv_off, input.helper)?,
             RelocKind::Lddw => {
-                let name = reloc
-                    .symbol
-                    .as_deref()
-                    .ok_or_else(|| JitError::Unresolved {
-                        what: "lddw",
-                        detail: format!("bpf pc {} has no symbol", reloc.bpf_pc),
-                    })?;
+                let name = reloc.map_lddw_symbol()?;
                 let addr = input
                     .maps
                     .get(name)
