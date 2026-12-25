@@ -2,7 +2,9 @@ use std::{collections::HashMap, fs, path::Path};
 
 use anyhow::{Context, Result, bail};
 use mcu_image::{Fixup, FixupKind, Layout, Map, Mode, Region, RegionKind, map_record};
-use xpost_jit::{Image, RelocKind, check_rv32im, compile, link_at_zero, load_bpf};
+use xpost_jit::{
+    Image, Reloc, RelocKind, check_rv32im, compile, isa::PSEUDO_MAP_FD, link_at_zero, load_bpf,
+};
 
 pub fn compile_object(input: &Path) -> Result<(Image, Vec<Map>)> {
     let loaded = load_bpf(input, None).map_err(|e| anyhow::anyhow!("{e}"))?;
@@ -34,16 +36,7 @@ pub fn portable(input: &Path) -> Result<(Layout, Vec<u8>)> {
         .relocs
         .iter()
         .map(|reloc| {
-            let (kind, target) = match reloc.kind {
-                RelocKind::Call if reloc.symbol.is_none() => {
-                    (FixupKind::CallAbs, "helper_dispatcher")
-                }
-                RelocKind::Lddw if reloc.imm == 0 => (
-                    FixupKind::MapLddw,
-                    reloc.symbol.as_deref().context("map symbol missing")?,
-                ),
-                _ => bail!("unsupported JIT relocation at BPF pc {}", reloc.bpf_pc),
-            };
+            let (kind, target) = classify_fixup(reloc)?;
             Ok(Fixup {
                 offset: reloc.rv_off,
                 kind,
@@ -79,4 +72,45 @@ pub fn portable(input: &Path) -> Result<(Layout, Vec<u8>)> {
         .context("expected an object named <program>_bpf.o")?
         .to_owned();
     Ok((Layout::new(name, Mode::Jit, regions, maps, fixups), bytes))
+}
+
+fn classify_fixup(reloc: &Reloc) -> Result<(FixupKind, &str)> {
+    match reloc.kind {
+        RelocKind::Call if reloc.symbol.is_none() => Ok((FixupKind::CallAbs, "helper_dispatcher")),
+        RelocKind::Lddw if reloc.imm == 0 && matches!(reloc.src_reg, 0 | PSEUDO_MAP_FD) => Ok((
+            FixupKind::MapLddw,
+            reloc.symbol.as_deref().context("map symbol missing")?,
+        )),
+        _ => bail!("unsupported JIT relocation at BPF pc {}", reloc.bpf_pc),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn lddw_reloc(src_reg: u8) -> Reloc {
+        Reloc {
+            kind: RelocKind::Lddw,
+            rv_off: 0,
+            bpf_pc: 0,
+            src_reg,
+            imm: 0,
+            symbol: Some("map".to_owned()),
+        }
+    }
+
+    #[test]
+    fn map_lddw_accepts_only_zero_or_pseudo_map_fd() {
+        assert_eq!(
+            classify_fixup(&lddw_reloc(0)).unwrap(),
+            (FixupKind::MapLddw, "map")
+        );
+        assert_eq!(
+            classify_fixup(&lddw_reloc(PSEUDO_MAP_FD)).unwrap(),
+            (FixupKind::MapLddw, "map")
+        );
+        assert!(classify_fixup(&lddw_reloc(2)).is_err());
+        assert!(classify_fixup(&lddw_reloc(6)).is_err());
+    }
 }

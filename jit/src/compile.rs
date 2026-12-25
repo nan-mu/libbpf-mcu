@@ -483,7 +483,13 @@ fn emit_alu(ctx: &mut Ctx<'_>, insn: Insn, pc: usize, is64: bool) -> Result<usiz
         emit_movsx(&mut ctx.code, dst, bpf_slot(insn.src), insn.off, is64, pc)?;
         return Ok(1);
     }
-    if !is64 && op == ALU_MOV && insn.src_is_reg() && insn.imm == 1 && insn.off == 0 {
+    if !is64
+        && op == ALU_MOV
+        && insn.src_is_reg()
+        && insn.imm == 1
+        && insn.off == 0
+        && insn.dst == insn.src
+    {
         emit_zext(&mut ctx.code, dst);
         return Ok(1);
     }

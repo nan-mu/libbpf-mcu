@@ -150,6 +150,7 @@ fn load_elf(bytes: &[u8], want: Option<&str>) -> Result<Source, LoadError> {
 }
 
 const SHT_SYMTAB: u32 = 2;
+const SHT_STRTAB: u32 = 3;
 const SHT_RELA: u32 = 4;
 const SHT_REL: u32 = 9;
 const R_BPF_64_64: u32 = 1;
@@ -249,6 +250,18 @@ fn bind_relocs(
                     u64::from(u32_at(bytes, at + 4)?),
                 )
             };
+            if rela {
+                let r_addend = if elf64 {
+                    u64_at(bytes, at + 16)? as i64
+                } else {
+                    i64::from(u32_at(bytes, at + 8)? as i32)
+                };
+                if r_addend != 0 {
+                    return Err(LoadError(format!(
+                        "relocation addend {r_addend} at offset {r_off} is non-zero"
+                    )));
+                }
+            }
             let (sym_idx, r_type) = if elf64 {
                 ((r_info >> 32) as usize, (r_info & 0xffff_ffff) as u32)
             } else {
@@ -338,6 +351,9 @@ fn require_symbol(
     symtab: usize,
     sym_idx: usize,
 ) -> Result<String, LoadError> {
+    if sym_idx == 0 {
+        return Err(LoadError("relocation references undefined symbol 0".into()));
+    }
     let (_n, _ty, _f, off, size) = shdr(bytes, elf64, shoff, shentsize, symtab)?;
     let ent = if elf64 { 24 } else { 16 };
     let step = sym_idx
@@ -362,6 +378,12 @@ fn require_symbol(
     if str_idx >= shnum {
         return Err(LoadError(format!(
             "symbol string section {str_idx} is outside {shnum} sections"
+        )));
+    }
+    let (_sn, str_ty, _sf, _so, _ss) = shdr(bytes, elf64, shoff, shentsize, str_idx)?;
+    if str_ty != SHT_STRTAB {
+        return Err(LoadError(format!(
+            "symbol string section {str_idx} is not a string table"
         )));
     }
     let strings = section_payload(bytes, elf64, shoff, shentsize, str_idx)?;
@@ -719,6 +741,172 @@ mod tests {
         spec.prog = prog_recs(vec![rec(0, 1, 1)]);
         spec.sym_str_oor = true;
         assert_loader_err(&elf_with(&spec), "string section index");
+    }
+
+    #[test]
+    fn rela_zero_addend_ok_and_nonzero_is_err_elf64() {
+        let ok = sample_elf_rela64(0);
+        let src = load_elf(&ok, None).unwrap();
+        assert_eq!(src.symbols.get(&0).map(String::as_str), Some("map_counter"));
+
+        let bad = sample_elf_rela64(8);
+        let err = load_elf(&bad, None).err().expect("non-zero addend");
+        assert!(err.0.contains("addend"), "{err}");
+
+        let neg = sample_elf_rela64(-4);
+        let err = load_elf(&neg, None).err().expect("negative addend");
+        assert!(err.0.contains("addend"), "{err}");
+    }
+
+    #[test]
+    fn rela_zero_addend_ok_and_nonzero_is_err_elf32() {
+        let ok = sample_elf_rela32(0);
+        let src = load_elf(&ok, None).unwrap();
+        assert_eq!(src.symbols.get(&0).map(String::as_str), Some("map_counter"));
+
+        let bad = sample_elf_rela32(4);
+        let err = load_elf(&bad, None).err().expect("non-zero addend");
+        assert!(err.0.contains("addend"), "{err}");
+    }
+
+    #[test]
+    fn reloc_referencing_sym_zero_or_non_strtab_is_err() {
+        let mut spec = lddw_spec();
+        spec.prog = prog_recs(vec![rec(0, 0, 1)]);
+        let err = load_elf(&elf_with(&spec), None).err().expect("sym 0");
+        assert!(err.0.contains("symbol 0"), "{err}");
+
+        // Point symtab sh_link at section 1 (SHT_PROGBITS "xdp") instead of strtab.
+        let mut elf = sample_elf();
+        let shoff = u64_at(&elf, 40).unwrap() as usize;
+        put_u32(&mut elf, shoff + 3 * 64 + 40, 1);
+        let err = load_elf(&elf, None).err().expect("non-strtab");
+        assert!(err.0.contains("string table"), "{err}");
+    }
+
+    fn sample_elf_rela64(addend: i64) -> Vec<u8> {
+        let mut text = [0u8; 16];
+        text[0] = 0x18;
+        text[4..8].copy_from_slice(&0x1111_1111u32.to_le_bytes());
+        text[12..16].copy_from_slice(&0x2222_2222u32.to_le_bytes());
+        let shstr = b"\0xdp\0.relxdp\0.symtab\0.strtab\0.shstrtab\0";
+        let strtab = b"\0map_counter\0";
+        let text_off = 64usize;
+        let rel_off = text_off + text.len();
+        let sym_off = rel_off + 24;
+        let str_off = sym_off + 48;
+        let shstr_off = str_off + strtab.len();
+        let shoff = (shstr_off + shstr.len() + 7) & !7;
+
+        let mut buf = vec![0u8; shoff + 64 * 6];
+        buf[0..4].copy_from_slice(&[0x7f, b'E', b'L', b'F']);
+        buf[4] = 2;
+        buf[5] = 1;
+        buf[6] = 1;
+        put_u16(&mut buf, 16, 1);
+        put_u16(&mut buf, 18, 247);
+        put_u32(&mut buf, 20, 1);
+        put_u64(&mut buf, 40, shoff as u64);
+        put_u16(&mut buf, 52, 64);
+        put_u16(&mut buf, 58, 64);
+        put_u16(&mut buf, 60, 6);
+        put_u16(&mut buf, 62, 5);
+        buf[text_off..text_off + text.len()].copy_from_slice(&text);
+        put_u64(&mut buf, rel_off, 0);
+        put_u64(&mut buf, rel_off + 8, (1u64 << 32) | 1);
+        put_u64(&mut buf, rel_off + 16, addend as u64);
+        put_u32(&mut buf, sym_off + 24, 1);
+        buf[str_off..str_off + strtab.len()].copy_from_slice(strtab);
+        buf[shstr_off..shstr_off + shstr.len()].copy_from_slice(shstr);
+
+        write_shdr64(&mut buf, shoff, 1, 1, 1, 6, text_off, text.len(), 0, 0);
+        write_shdr64(&mut buf, shoff, 2, 5, SHT_RELA, 0, rel_off, 24, 3, 1);
+        write_shdr64(&mut buf, shoff, 3, 13, SHT_SYMTAB, 0, sym_off, 48, 4, 1);
+        write_shdr64(
+            &mut buf,
+            shoff,
+            4,
+            21,
+            SHT_STRTAB,
+            0,
+            str_off,
+            strtab.len(),
+            0,
+            0,
+        );
+        write_shdr64(
+            &mut buf,
+            shoff,
+            5,
+            29,
+            SHT_STRTAB,
+            0,
+            shstr_off,
+            shstr.len(),
+            0,
+            0,
+        );
+        buf
+    }
+
+    fn sample_elf_rela32(addend: i32) -> Vec<u8> {
+        let mut text = [0u8; 16];
+        text[0] = 0x18;
+        text[4..8].copy_from_slice(&0x1111_1111u32.to_le_bytes());
+        text[12..16].copy_from_slice(&0x2222_2222u32.to_le_bytes());
+        let shstr = b"\0xdp\0.relxdp\0.symtab\0.strtab\0.shstrtab\0";
+        let strtab = b"\0map_counter\0";
+        let text_off = 64usize;
+        let rel_off = text_off + text.len();
+        let sym_off = rel_off + 12;
+        let str_off = sym_off + 32;
+        let shstr_off = str_off + strtab.len();
+        let shoff = (shstr_off + shstr.len() + 3) & !3;
+
+        let mut buf = vec![0u8; shoff + 40 * 6];
+        buf[0..4].copy_from_slice(&[0x7f, b'E', b'L', b'F']);
+        buf[4] = 1; // ELF32
+        buf[5] = 1;
+        buf[6] = 1;
+        put_u16(&mut buf, 16, 1);
+        put_u16(&mut buf, 18, 247);
+        put_u32(&mut buf, 20, 1);
+        put_u32(&mut buf, 32, shoff as u32);
+        put_u16(&mut buf, 46, 40);
+        put_u16(&mut buf, 48, 6);
+        put_u16(&mut buf, 50, 5);
+        buf[text_off..text_off + text.len()].copy_from_slice(&text);
+        put_u32(&mut buf, rel_off, 0);
+        put_u32(&mut buf, rel_off + 4, (1u32 << 8) | 1);
+        put_u32(&mut buf, rel_off + 8, addend as u32);
+        put_u32(&mut buf, sym_off + 16, 1);
+        buf[str_off..str_off + strtab.len()].copy_from_slice(strtab);
+        buf[shstr_off..shstr_off + shstr.len()].copy_from_slice(shstr);
+
+        let write_shdr32 = |buf: &mut [u8],
+                            idx: usize,
+                            name: u32,
+                            ty: u32,
+                            flags: u32,
+                            off: usize,
+                            size: usize,
+                            link: u32,
+                            info: u32| {
+            let at = shoff + idx * 40;
+            put_u32(buf, at, name);
+            put_u32(buf, at + 4, ty);
+            put_u32(buf, at + 8, flags);
+            put_u32(buf, at + 16, off as u32);
+            put_u32(buf, at + 20, size as u32);
+            put_u32(buf, at + 24, link);
+            put_u32(buf, at + 28, info);
+        };
+        write_shdr32(&mut buf, 1, 1, 1, 6, text_off, text.len(), 0, 0);
+        write_shdr32(&mut buf, 2, 5, SHT_RELA, 0, rel_off, 12, 3, 1);
+        write_shdr32(&mut buf, 3, 13, SHT_SYMTAB, 0, sym_off, 32, 4, 1);
+        write_shdr32(&mut buf, 4, 21, SHT_STRTAB, 0, str_off, strtab.len(), 0, 0);
+        write_shdr32(&mut buf, 5, 29, SHT_STRTAB, 0, shstr_off, shstr.len(), 0, 0);
+        buf
     }
 
     fn assert_loader_err(bytes: &[u8], case: &str) {
